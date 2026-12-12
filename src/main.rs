@@ -1,58 +1,47 @@
 mod commands;
 
+use serenity::all::Message;
 use serenity::async_trait;
-use serenity::builder::{CreateInteractionResponse, CreateInteractionResponseMessage};
 use serenity::model::application::{Command, Interaction};
 use serenity::model::gateway::Ready;
-use serenity::model::id::GuildId;
+// use serenity::model::id::GuildId;
 use serenity::prelude::*;
 
 struct Handler;
 
 #[async_trait]
 impl EventHandler for Handler {
+    async fn message(&self, ctx: Context, msg: Message) {
+        // игнорируем сообщения от самого бота
+        if msg.author.bot {
+            return;
+        }
+
+        if msg.content == "ping" {
+            let _ = msg.reply(&ctx.http, "Pong").await;
+        }
+    }
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        // Пока сравнение по названию, в будущем сделать 2 match для Interaction::Component
         if let Interaction::Command(command) = interaction {
-            println!("Received command interaction: {command:#?}");
-
-            let content = match command.data.name.as_str() {
-                "ping" => Some(commands::ping::run(&command.data.options())),
-                _ => Some("not implemented :(".to_string()),
+            match command.data.name.as_str() {
+                "hello" => commands::hello::run(&ctx, &command).await,
+                _ => println!("Неизвестная команда: {}", command.data.name),
             };
-
-            if let Some(content) = content {
-                let data = CreateInteractionResponseMessage::new().content(content);
-                let builder = CreateInteractionResponse::Message(data);
-                if let Err(why) = command.create_response(&ctx.http, builder).await {
-                    println!("Cannot respond to slash command: {why}");
-                }
-            }
         }
     }
     async fn ready(&self, ctx: Context, ready: Ready) {
-        println!("{} is connected!", ready.user.name);
+        println!("Бот {} успешно подключился к Discord!", ready.user.name);
 
-        if let Ok(guild_id_str) = std::env::var("GUILD_ID") {
-            println!("***TEST***");
-            let guild_id = GuildId::new(guild_id_str.parse().expect("GUILD_ID must be an integer"));
+        // Список всех slash-команд
+        let commands_list = vec![commands::hello::register()];
 
-            let commands = guild_id
-                .set_commands(&ctx.http, vec![commands::ping::register()])
-                .await;
-
-            match commands {
-                Ok(cmds) => {
-                    let names: Vec<_> = cmds.iter().map(|c| &c.name).collect();
-                    println!("Зарегистрированы команды сервера: {:?}", names);
-                }
-                Err(e) => eprintln!("Ошибка регистрации команд: {}", e),
-            }
+        // Регистрация комманд
+        // Сделать Guild_ID для локальных тестов
+        if let Err(err) = Command::set_global_commands(&ctx.http, commands_list).await {
+            eprintln!("Ошибка в регистрации команды: {err:?}");
         } else {
-            let global_command =
-                Command::create_global_command(&ctx.http, commands::ping::register())
-                    .await
-                    .expect("Failed register global command.");
-            println!("Created the global slash command: {}", global_command.name);
+            println!("Команды зарегестрированы!");
         }
     }
 }
