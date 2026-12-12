@@ -17,7 +17,7 @@ impl EventHandler for Handler {
             return;
         }
 
-        if msg.content == "ping" {
+        if msg.content == "!ping" {
             let _ = msg.reply(&ctx.http, "Pong").await;
         }
     }
@@ -51,7 +51,9 @@ async fn main() {
     dotenvy::dotenv().ok();
     let token = std::env::var("DISCORD_TOKEN").expect("Expected token in the environment!");
 
-    let mut client = Client::builder(&token, GatewayIntents::empty())
+    let intents =
+        GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILDS;
+    let mut client = Client::builder(&token, intents)
         .event_handler(Handler)
         .await
         .expect("Err creating client");
