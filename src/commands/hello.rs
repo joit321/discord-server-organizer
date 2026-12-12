@@ -9,7 +9,7 @@ pub fn register() -> CreateCommand {
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let user_name = &interaction.user.name;
-    let reply_text = format!("Привет, **{}**! Я работаю на Rust ", user_name);
+    let reply_text = format!("Привет, **{}**! Я работаю на Rust 🦀", user_name);
 
     let data = CreateInteractionResponseMessage::new().content(reply_text);
     let builder = CreateInteractionResponse::Message(data);
