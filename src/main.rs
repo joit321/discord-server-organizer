@@ -25,6 +25,7 @@ impl EventHandler for Handler {
         // Пока сравнение по названию, в будущем сделать 2 match для Interaction::Component
         if let Interaction::Command(command) = interaction {
             match command.data.name.as_str() {
+                "coin" => commands::coin::run(&ctx, &command).await,
                 "hello" => commands::hello::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             };
@@ -34,7 +35,10 @@ impl EventHandler for Handler {
         println!("Бот {} успешно подключился к Discord!", ready.user.name);
 
         // Список всех slash-команд
-        let commands_list = vec![commands::hello::register()];
+        let commands_list = vec![
+            commands::hello::register(),
+            commands::coin::register(),
+            ];
 
         // Регистрация комманд
         // Сделать Guild_ID для локальных тестов
