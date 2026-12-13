@@ -27,6 +27,7 @@ impl EventHandler for Handler {
             match command.data.name.as_str() {
                 "coin" => commands::coin::run(&ctx, &command).await,
                 "hello" => commands::hello::run(&ctx, &command).await,
+                "8ball" => commands::eight_ball::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             };
         }
@@ -38,7 +39,8 @@ impl EventHandler for Handler {
         let commands_list = vec![
             commands::hello::register(),
             commands::coin::register(),
-            ];
+            commands::eight_ball::register(),
+        ];
 
         // Регистрация комманд
         // Сделать Guild_ID для локальных тестов

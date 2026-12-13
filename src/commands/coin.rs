@@ -1,6 +1,7 @@
 use rand::RngExt;
 use serenity::all::{
-    CommandInteraction, Context, CreateCommand, CreateEmbed, CreateEmbedAuthor, CreateInteractionResponse, CreateInteractionResponseMessage,
+    CommandInteraction, Context, CreateCommand, CreateEmbed, CreateEmbedAuthor,
+    CreateInteractionResponse, CreateInteractionResponseMessage,
 };
 
 pub fn register() -> CreateCommand {
