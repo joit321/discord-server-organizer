@@ -31,10 +31,16 @@ impl EventHandler for Handler {
             Interaction::Command(command) => match command.data.name.as_str() {
                 "coin" => commands::coin::run(&ctx, &command).await,
                 "hello" => commands::hello::run(&ctx, &command).await,
+                "movie" => commands::movie::run(&ctx, &command).await,
                 "8ball" => commands::eight_ball::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
-            _ => {} //в будущем тут будет Interaction::Component
+            Interaction::Component(component) => {
+                if component.data.custom_id.starts_with("movie_") {
+                    commands::movie::handle_button(&ctx, &component).await
+                } // Для других кнопок будут другие проерки
+            }
+            _ => {}
         }
     }
     async fn ready(&self, ctx: Context, ready: Ready) {
@@ -42,8 +48,9 @@ impl EventHandler for Handler {
 
         // Список всех slash-команд
         let commands_list = vec![
-            commands::hello::register(),
             commands::coin::register(),
+            commands::hello::register(),
+            commands::movie::register(),
             commands::eight_ball::register(),
         ];
 
