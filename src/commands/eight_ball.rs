@@ -1,6 +1,8 @@
-use rand::{seq::IndexedRandom};
+use rand::seq::IndexedRandom;
 use serenity::all::{
-    CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption, CreateEmbed, CreateEmbedAuthor, CreateInteractionResponse, CreateInteractionResponseMessage, ResolvedValue,
+    CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption,
+    CreateEmbed, CreateEmbedAuthor, CreateInteractionResponse, CreateInteractionResponseMessage,
+    ResolvedValue,
 };
 
 // Хранит пары: (текст ответа и цвет полоски в HEX)
@@ -41,7 +43,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
             _ => None,
         })
         .unwrap_or("Без вопроса");
-    
+
     let (answer, color) = {
         let mut rng = rand::rng();
         *ANSWERS

@@ -4,7 +4,7 @@ use serenity::all::Message;
 use serenity::async_trait;
 use serenity::model::application::{Command, Interaction};
 use serenity::model::gateway::Ready;
-// use serenity::model::id::GuildId;
+use serenity::model::id::GuildId;
 use serenity::prelude::*;
 
 struct Handler;
@@ -17,19 +17,24 @@ impl EventHandler for Handler {
             return;
         }
 
+        // Обрабатываем !ping от пользователя
         if msg.content == "!ping" {
-            let _ = msg.reply(&ctx.http, "Pong").await;
+            if let Err(err) = msg.reply(&ctx.http, "Pong").await {
+                println!("Ошибка в ответе на !ping: {err:?}");
+            } else {
+                println!("Сообщение !ping было обработано");
+            }
         }
     }
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
-        // Пока сравнение по названию, в будущем сделать 2 match для Interaction::Component
-        if let Interaction::Command(command) = interaction {
-            match command.data.name.as_str() {
+        match interaction {
+            Interaction::Command(command) => match command.data.name.as_str() {
                 "coin" => commands::coin::run(&ctx, &command).await,
                 "hello" => commands::hello::run(&ctx, &command).await,
                 "8ball" => commands::eight_ball::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
-            };
+            },
+            _ => {} //в будущем тут будет Interaction::Component
         }
     }
     async fn ready(&self, ctx: Context, ready: Ready) {
@@ -42,12 +47,36 @@ impl EventHandler for Handler {
             commands::eight_ball::register(),
         ];
 
-        // Регистрация комманд
-        // Сделать Guild_ID для локальных тестов
-        if let Err(err) = Command::set_global_commands(&ctx.http, commands_list).await {
-            eprintln!("Ошибка в регистрации команды: {err:?}");
+        let guild_id: Option<GuildId> = match std::env::var("GUILD_ID") {
+            Ok(val) => {
+                if val.trim().is_empty() {
+                    None
+                } else {
+                    let id = val
+                        .trim()
+                        .parse::<u64>()
+                        .expect("GUILD_ID обязательно должен быть числом");
+                    Some(GuildId::new(id))
+                }
+            }
+            Err(std::env::VarError::NotPresent) => None,
+            Err(err) => panic!("Ошибка чтения GUILD_ID: {err:?}"),
+        };
+
+        if let Some(guild) = guild_id {
+            println!("Запущен TEST режим! Регистрируем команды для сервера {guild}...");
+            if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
+                eprintln!("Ошибка регистрации команд для гильдии: {err:?}");
+            } else {
+                println!("Команды для тестового сервера зарегистрированы!");
+            }
         } else {
-            println!("Команды зарегестрированы!");
+            println!("GUILD_ID не указан. Запускаем глобальную регистрацию команд...");
+            if let Err(err) = Command::set_global_commands(&ctx.http, commands_list).await {
+                eprintln!("Ошибка в регистрации команды: {err:?}");
+            } else {
+                println!("Команды зарегистрированы!");
+            }
         }
     }
 }
@@ -55,16 +84,16 @@ impl EventHandler for Handler {
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
-    let token = std::env::var("DISCORD_TOKEN").expect("Expected token in the environment!");
+    let token = std::env::var("DISCORD_TOKEN").expect("Токен DISCORD_TOKEN отсутствует в проекте!");
 
     let intents =
         GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILDS;
     let mut client = Client::builder(&token, intents)
         .event_handler(Handler)
         .await
-        .expect("Err creating client");
+        .expect("Ошибка в создании клиента");
 
     if let Err(why) = client.start().await {
-        println!("Error starting client: {why:?}");
+        println!("Ошибка в старте клиента: {why:?}");
     }
 }
