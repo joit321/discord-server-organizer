@@ -26,6 +26,15 @@ impl EventHandler for Handler {
             }
         }
     }
+    async fn voice_state_update(
+        &self,
+        ctx: Context,
+        old: Option<serenity::all::VoiceState>,
+        new: serenity::all::VoiceState,
+    ) {
+        commands::voice_radar::on_voice_update(&ctx, &old, &new).await;
+    }
+
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         match interaction {
             Interaction::Command(command) => match command.data.name.as_str() {
@@ -98,8 +107,12 @@ async fn main() {
     dotenvy::dotenv().ok();
     let token = std::env::var("DISCORD_TOKEN").expect("Токен DISCORD_TOKEN отсутствует в проекте!");
 
-    let intents =
-        GatewayIntents::GUILD_MESSAGES | GatewayIntents::MESSAGE_CONTENT | GatewayIntents::GUILDS;
+    let intents = GatewayIntents::GUILD_MESSAGES
+        | GatewayIntents::MESSAGE_CONTENT
+        | GatewayIntents::GUILDS
+        | GatewayIntents::GUILD_VOICE_STATES
+        | GatewayIntents::GUILD_PRESENCES;
+
     let mut client = Client::builder(&token, intents)
         .event_handler(Handler)
         .await

@@ -3,3 +3,4 @@ pub mod eight_ball;
 pub mod hello;
 pub mod movie;
 pub mod topmovie;
+pub mod voice_radar;
