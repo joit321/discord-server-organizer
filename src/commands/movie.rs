@@ -62,33 +62,33 @@ pub fn register() -> CreateCommand {
         .description("Найти фильм в интернете")
         .add_option(
             CreateCommandOption::new(CommandOptionType::String, "name", "Название фильма")
-            .required(true)
+                .required(true),
         )
 }
 
 // Генерация кнопок с актуальными счётчиками
 fn build_buttons(film_id: u64) -> Vec<CreateActionRow> {
     // Количество лайков и просмотров на фильме
-    let (likes_count, watched_count) = {
+    let (watched_count, likes_count) = {
         let stats = MOVIE_DB.lock().unwrap();
         stats
             .get(&film_id)
-            .map(|info| (info.likes.len(), info.watched.len()))
+            .map(|info| (info.watched.len(), info.likes.len()))
             .unwrap_or((0, 0))
     };
 
-    //Кнопки лайка и просмотров
+    //Кнопки просмотров и лайков
+    let watched_btn = CreateButton::new(format!("movie_watched_{}", film_id))
+        .label(format!("Хочу посмотреть ({})", watched_count))
+        .emoji('👁')
+        .style(ButtonStyle::Secondary);
+
     let like_btn = CreateButton::new(format!("movie_like_{}", film_id))
         .label(format!("Нравится ({})", likes_count))
         .emoji('❤')
         .style(ButtonStyle::Secondary);
 
-    let watch_btn = CreateButton::new(format!("movie_watched_{}", film_id))
-        .label(format!("Хочу посмотреть ({})", watched_count))
-        .emoji('👁')
-        .style(ButtonStyle::Secondary);
-
-    vec![CreateActionRow::Buttons(vec![like_btn, watch_btn])]
+    vec![CreateActionRow::Buttons(vec![watched_btn, like_btn])]
 }
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {

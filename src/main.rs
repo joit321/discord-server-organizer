@@ -32,13 +32,17 @@ impl EventHandler for Handler {
                 "coin" => commands::coin::run(&ctx, &command).await,
                 "hello" => commands::hello::run(&ctx, &command).await,
                 "movie" => commands::movie::run(&ctx, &command).await,
+                "topmovie" => commands::topmovie::run(&ctx, &command).await,
                 "8ball" => commands::eight_ball::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
             Interaction::Component(component) => {
                 if component.data.custom_id.starts_with("movie_") {
                     commands::movie::handle_button(&ctx, &component).await
-                } // Для других кнопок будут другие проерки
+                }
+                if component.data.custom_id.starts_with("topmovie_") {
+                    commands::topmovie::handle_button(&ctx, &component).await
+                }
             }
             _ => {}
         }
@@ -52,6 +56,7 @@ impl EventHandler for Handler {
             commands::hello::register(),
             commands::movie::register(),
             commands::eight_ball::register(),
+            commands::topmovie::register(),
         ];
 
         let guild_id: Option<GuildId> = match std::env::var("GUILD_ID") {
