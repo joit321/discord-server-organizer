@@ -1,18 +1,18 @@
 # DiscordServerOrganizer
 
-**Discord-бот на Rust для организации жизни сервера:** он помогает планировать события, собирать участников в голосовых каналах и выбирать фильм для совместного просмотра.
+**Discord-бот на Rust для организации жизни сервера:** он помогает планировать события о совместном просмотре фильма, вести подсчёт участников в голосовых каналах и уведомлять об этом в чат, когда происходит тусовка. А также выбирать фильм для совместного просмотра и ставить реакции фильму, составляя личную медиатеку сервера.
 
-**A Discord bot written in Rust to help organize your server:** schedule events, gather members in voice channels, and pick a movie to watch together.
+**A Discord bot written in Rust to help organize your server:** schedule movie watch events, track voice channel activity and send chat alerts when people hang out, pick movies for group viewing, and react to titles to build a personal server media library.
 
 ---
 
 ## Возможности · Features
 
-### В процессе · In process
 - Создание и планирование событий · Create and schedule events
-- Приглашение участников в голосовые каналы · Invite members to voice channels
-- Предложения фильмов для совместного вечера · Suggest movies for a movie night
-- Автоматизация повседневной организации сервера · Automate everyday server organizing
+- Уведомление о тусовке в голосовом канале · Voice channel activity alerts when people gather
+- Предложения фильмов для совместного вечера · Suggest movies for a movie night and rate/react to build a server media library
+- Парсинг фильмов через Kinopoisk с красивыми карточками · Fetch and display movie details with rich cards via Kinopoisk
+- Автоматизация повседневной организации сервера · Automate everyday server organization
 
 > Проект находится в разработке. Возможности могут меняться.  
 > This project is under development. Features may change.
@@ -23,11 +23,11 @@
 
 - [Rust](https://www.rust-lang.org/tools/install)
 - Аккаунт Discord и приложение-бот, созданное в [Discord Developer Portal](https://discord.com/developers/applications)
-- API-ключ Кинопоиска от [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/)
+- API-ключ Кинопоиска от [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/) (он бесплатный)
 
 - [Rust](https://www.rust-lang.org/tools/install)
 - A Discord account and a bot application created in the [Discord Developer Portal](https://discord.com/developers/applications)
-- A Kinopoisk API key from [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/)
+- A free Kinopoisk API key from [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/)
 
 ## Настройка · Configuration
 
@@ -36,9 +36,10 @@
 Create a `.env` file in the project root and add the required variables:
 
 ```env
-DISCORD_TOKEN=your\_discord\_bot\_token
-KP_API_KEY=your\_kinopoisk\_api\_key
-GUILD_ID=your\_discord\_server\_id
+DISCORD_TOKEN=your_discord_bot_token
+KP_API_KEY=your_kinopoisk_api_key
+GUILD_ID=your_discord_server_id
+VOICE_ANNOUNCE_CHANNEL_ID=your_discord_announce_channel_id
 ```
 
 ## Установка и запуск · Installation and usage
@@ -50,8 +51,8 @@ GUILD_ID=your\_discord\_server\_id
    cd discord-server-organizer
    ```
 
-2. Настройте переменные окружения, необходимые боту. Не добавляйте токен Discord в исходный код или Git.
-Set the environment variables required by the bot. Never commit your Discord token or put it in source code.
+2. Настройте переменные окружения (файл .env), необходимые боту (см. выше «Настройка»). Не добавляйте токен Discord в исходный код или Git.
+Configure the required environment variables in a .env file (see Configuration above). Never commit your Discord token or put it in source code.
 
 3. Запустите проект · Run the project:
 
