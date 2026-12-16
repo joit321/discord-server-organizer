@@ -1,127 +1,197 @@
 use serenity::all::{
-    ActivityType, ChannelId, Context, CreateAllowedMentions, CreateMessage, VoiceState,
+    ActivityType, ChannelId, Context, CreateAllowedMentions, CreateMessage, GuildId, VoiceState,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
 
-// ID текстового канала (например, #общий)
-const ANNOUNCE_CHANNEL_ID: u64 = 1572254678199173323;
+// Количество людей в одном канале или игре для уведомления
+const CROWD_THRESHOLD: usize = 1;
+const GAME_PARTY_THRESHOLD: usize = 1;
 
-// Память отправленных уведомлений, чтобы бот не спамил при каждом клике микрофона
-static NOTIFIED_CROWD: LazyLock<Mutex<HashSet<ChannelId>>> =
+// Ключ антиспама — (GuildId, ChannelId), чтобы разные серверы не мешали друг другу
+static NOTIFIED_CROWD: LazyLock<Mutex<HashSet<(GuildId, ChannelId)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-static NOTIFIED_GAMES: LazyLock<Mutex<HashSet<(ChannelId, String)>>> =
+static NOTIFIED_GAMES: LazyLock<Mutex<HashSet<(GuildId, ChannelId, String)>>> =
     LazyLock::new(|| Mutex::new(HashSet::new()));
 
-pub async fn on_voice_update(ctx: &Context, old: &Option<VoiceState>, new: &VoiceState) {
-    // Нам нужен ID сервера (guild_id) и ID канала, в который зашёл или откуда вышел человек
+struct ChannelSnapshot {
+    name: String,
+    human_count: usize,
+    games_count: HashMap<String, usize>,
+}
+
+/// Берём ID текстового канала из .env (`VOICE_ANNOUNCE_CHANNEL_ID`).
+/// Если задан `test_guild_id`, работаем только для этого сервера.
+fn resolve_announce_channel(
+    event_guild: GuildId,
+    test_guild: Option<GuildId>,
+) -> Option<ChannelId> {
+    if let Some(allowed_guild) = test_guild {
+        if event_guild != allowed_guild {
+            return None;
+        }
+    }
+
+    let raw = std::env::var("VOICE_ANNOUNCE_CHANNEL_ID").ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    match trimmed.parse::<u64>() {
+        Ok(id) => Some(ChannelId::new(id)),
+        Err(err) => {
+            eprintln!("Некорректный VOICE_ANNOUNCE_CHANNEL_ID: {err}");
+            None
+        }
+    }
+}
+
+/// Собираем список каналов, которые могли измениться при событии VoiceStateUpdate:
+/// новый канал (куда зашёл) и старый канал (откуда вышел).
+fn collect_affected_channels(old: &Option<VoiceState>, new: &VoiceState) -> Vec<ChannelId> {
+    let mut channels = Vec::new();
+
+    if let Some(new_ch) = new.channel_id {
+        channels.push(new_ch);
+    }
+
+    if let Some(old_ch) = old.as_ref().and_then(|s| s.channel_id) {
+        if !channels.contains(&old_ch) {
+            channels.push(old_ch);
+        }
+    }
+
+    channels
+}
+
+/// Синхронно читаем кэш сервера и считаем людей + игры в конкретном голосовом канале.
+fn read_channel_snapshot(
+    ctx: &Context,
+    guild_id: GuildId,
+    channel_id: ChannelId,
+) -> Option<ChannelSnapshot> {
+    let guild = ctx.cache.guild(guild_id)?;
+
+    let name = guild
+        .channels
+        .get(&channel_id)
+        .map(|c| c.name.clone())
+        .unwrap_or_else(|| "Голосовой канал".to_string());
+
+    let mut human_count = 0usize;
+    let mut games_count: HashMap<String, usize> = HashMap::new();
+
+    for (user_id, voice_state) in &guild.voice_states {
+        if voice_state.channel_id != Some(channel_id) {
+            continue;
+        }
+
+        let is_bot = guild
+            .members
+            .get(user_id)
+            .map(|m| m.user.bot)
+            .unwrap_or(false);
+        if is_bot {
+            continue;
+        }
+
+        human_count += 1;
+
+        if let Some(presence) = guild.presences.get(user_id) {
+            for activity in &presence.activities {
+                if activity.kind == ActivityType::Playing {
+                    *games_count.entry(activity.name.clone()).or_insert(0) += 1;
+                }
+            }
+        }
+    }
+
+    Some(ChannelSnapshot {
+        name,
+        human_count,
+        games_count,
+    })
+}
+
+/// Проверяем условия уведомлений и обновляем «замки» антиспама.
+fn evaluate_alerts(
+    guild_id: GuildId,
+    channel_id: ChannelId,
+    snapshot: &ChannelSnapshot,
+) -> Vec<String> {
+    let mut messages = Vec::new();
+
+    // 1. Сбор людей в канале
+    {
+        let mut notified_crowd = NOTIFIED_CROWD.lock().unwrap();
+        let key = (guild_id, channel_id);
+
+        if snapshot.human_count >= CROWD_THRESHOLD {
+            if notified_crowd.insert(key) {
+                messages.push(format!(
+                    "@here В голосовом канале **{}** собралось уже **{}** чел. — присоединяйся!",
+                    snapshot.name, snapshot.human_count
+                ));
+            }
+        } else {
+            notified_crowd.remove(&key);
+        }
+    }
+
+    // 2. Совместная игра в канале
+    {
+        let mut notified_games = NOTIFIED_GAMES.lock().unwrap();
+
+        for (game_name, count) in &snapshot.games_count {
+            let key = (guild_id, channel_id, game_name.clone());
+            if *count >= GAME_PARTY_THRESHOLD {
+                if notified_games.insert(key) {
+                    messages.push(format!(
+                        "@here В канале **{}** уже **{}** чел. вместе играют в **{}**! Залетай в пати!",
+                        snapshot.name, count, game_name
+                    ));
+                }
+            } else {
+                notified_games.remove(&key);
+            }
+        }
+
+        // Убираем записи об играх, в которые в этом канале больше не играют компанией
+        notified_games.retain(|(g_id, ch_id, game)| {
+            if *g_id != guild_id || *ch_id != channel_id {
+                return true;
+            }
+            snapshot.games_count.get(game).copied().unwrap_or(0) >= GAME_PARTY_THRESHOLD
+        });
+    }
+
+    messages
+}
+
+pub async fn on_voice_update(
+    ctx: &Context,
+    old: &Option<VoiceState>,
+    new: &VoiceState,
+    test_guild_id: Option<GuildId>,
+) {
     let Some(guild_id) = new.guild_id else {
         return;
     };
 
-    // Проверяем канал, в который зашли (new.channel_id), И канал, из которого могли выйти (old.channel_id)
-    let mut channels_to_check = Vec::new();
-    if let Some(ch) = new.channel_id {
-        channels_to_check.push(ch);
-    }
-    if let Some(old_state) = old {
-        if let Some(old_ch) = old_state.channel_id {
-            if !channels_to_check.contains(&old_ch) {
-                channels_to_check.push(old_ch);
-            }
-        }
-    }
+    let Some(target_channel) = resolve_announce_channel(guild_id, test_guild_id) else {
+        return;
+    };
 
-    for channel_id in channels_to_check {
-        // 1. Синхронно читаем кэш сервера: считаем людей и их игры в этом канале
-        let (channel_name, human_count, games_count) = {
-            let Some(guild) = ctx.cache.guild(guild_id) else {
-                continue;
-            };
-
-            let ch_name = guild
-                .channels
-                .get(&channel_id)
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| "Голосовой канал".to_string());
-
-            let mut humans = 0usize;
-            let mut games: HashMap<String, usize> = HashMap::new();
-
-            // Перебираем всех, кто сейчас сидит в голосовых каналах сервера
-            for (user_id, voice_state) in &guild.voice_states {
-                if voice_state.channel_id != Some(channel_id) {
-                    continue;
-                }
-
-                // Пропускаем ботов (например, музыкального бота)
-                if guild
-                    .members
-                    .get(user_id)
-                    .map(|m| m.user.bot)
-                    .unwrap_or(false)
-                {
-                    continue;
-                }
-
-                humans += 1;
-
-                // Смотрим статус пользователя (во что он сейчас играет)
-                if let Some(presence) = guild.presences.get(user_id) {
-                    for activity in &presence.activities {
-                        if activity.kind == ActivityType::Playing {
-                            *games.entry(activity.name.clone()).or_insert(0) += 1;
-                        }
-                    }
-                }
-            }
-
-            (ch_name, humans, games)
+    for channel_id in collect_affected_channels(old, new) {
+        let Some(snapshot) = read_channel_snapshot(ctx, guild_id, channel_id) else {
+            continue;
         };
 
-        // 2. Проверяем Условие №1: в канале 4 или больше человек
-        let mut messages_to_send = Vec::new();
-        {
-            let mut notified = NOTIFIED_CROWD.lock().unwrap();
-            if human_count >= 4 {
-                // insert() вернёт true, только если этого канала ещё не было в списке
-                if notified.insert(channel_id) {
-                    messages_to_send.push(format!(
-                        "@here В голосовом канале **{}** собралось уже **{}** чел. — присоединяйся!",
-                        channel_name, human_count
-                    ));
-                }
-            } else {
-                // Людей стало меньше 4 — сбрасываем замок для следующего сбора
-                notified.remove(&channel_id);
-            }
-        }
+        let messages = evaluate_alerts(guild_id, channel_id, &snapshot);
 
-        // 3. Проверяем Условие №2: 2 или больше человек играют в одну игру
-        {
-            let mut notified_games = NOTIFIED_GAMES.lock().unwrap();
-            for (game_name, count) in &games_count {
-                if *count >= 2 {
-                    if notified_games.insert((channel_id, game_name.clone())) {
-                        messages_to_send.push(format!(
-                            "@here В канале **{}** уже **{}** чел. вместе играют в **{}**! Залетай в пати!",
-                            channel_name, count, game_name
-                        ));
-                    }
-                } else {
-                    notified_games.remove(&(channel_id, game_name.clone()));
-                }
-            }
-            // Очищаем игры, в которые в этом канале больше вообще не играют
-            notified_games.retain(|(ch, g)| {
-                *ch != channel_id || games_count.get(g).copied().unwrap_or(0) >= 2
-            });
-        }
-
-        // 4. Отправляем накопленные уведомления в текстовый канал
-        let target_channel = ChannelId::new(ANNOUNCE_CHANNEL_ID);
-        for text in messages_to_send {
+        for text in messages {
             let msg = CreateMessage::new()
                 .content(text)
                 .allowed_mentions(CreateAllowedMentions::new().everyone(true));

@@ -7,7 +7,9 @@ use serenity::model::gateway::Ready;
 use serenity::model::id::GuildId;
 use serenity::prelude::*;
 
-struct Handler;
+struct Handler {
+    test_guild_id: Option<GuildId>,
+}
 
 #[async_trait]
 impl EventHandler for Handler {
@@ -26,15 +28,17 @@ impl EventHandler for Handler {
             }
         }
     }
+    // Сканирование голосовых каналов радаром
     async fn voice_state_update(
         &self,
         ctx: Context,
         old: Option<serenity::all::VoiceState>,
         new: serenity::all::VoiceState,
     ) {
-        commands::voice_radar::on_voice_update(&ctx, &old, &new).await;
+        commands::voice_radar::on_voice_update(&ctx, &old, &new, self.test_guild_id).await;
     }
 
+    // Взаимодействия: команды и кнопки
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
         match interaction {
             Interaction::Command(command) => match command.data.name.as_str() {
@@ -56,6 +60,7 @@ impl EventHandler for Handler {
             _ => {}
         }
     }
+    // Запуск и регистрация комманд на сервере
     async fn ready(&self, ctx: Context, ready: Ready) {
         println!("Бот {} успешно подключился к Discord!", ready.user.name);
 
@@ -68,23 +73,7 @@ impl EventHandler for Handler {
             commands::topmovie::register(),
         ];
 
-        let guild_id: Option<GuildId> = match std::env::var("GUILD_ID") {
-            Ok(val) => {
-                if val.trim().is_empty() {
-                    None
-                } else {
-                    let id = val
-                        .trim()
-                        .parse::<u64>()
-                        .expect("GUILD_ID обязательно должен быть числом");
-                    Some(GuildId::new(id))
-                }
-            }
-            Err(std::env::VarError::NotPresent) => None,
-            Err(err) => panic!("Ошибка чтения GUILD_ID: {err:?}"),
-        };
-
-        if let Some(guild) = guild_id {
+        if let Some(guild) = self.test_guild_id {
             println!("Запущен TEST режим! Регистрируем команды для сервера {guild}...");
             if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
                 eprintln!("Ошибка регистрации команд для гильдии: {err:?}");
@@ -113,8 +102,24 @@ async fn main() {
         | GatewayIntents::GUILD_VOICE_STATES
         | GatewayIntents::GUILD_PRESENCES;
 
+    let test_guild_id: Option<GuildId> = match std::env::var("GUILD_ID") {
+        Ok(val) => {
+            if val.trim().is_empty() {
+                None
+            } else {
+                let id = val
+                    .trim()
+                    .parse::<u64>()
+                    .expect("GUILD_ID обязательно должен быть числом");
+                Some(GuildId::new(id))
+            }
+        }
+        Err(std::env::VarError::NotPresent) => None,
+        Err(err) => panic!("Ошибка чтения GUILD_ID: {err:?}"),
+    };
+
     let mut client = Client::builder(&token, intents)
-        .event_handler(Handler)
+        .event_handler(Handler { test_guild_id })
         .await
         .expect("Ошибка в создании клиента");
 
