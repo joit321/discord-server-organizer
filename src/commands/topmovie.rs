@@ -1,35 +1,20 @@
-use crate::commands::movie::{MOVIE_DB, MovieInfo};
+use crate::db::{Db, DbKey, MovieWithVotes};
 use serenity::all::{
     ButtonStyle, CommandInteraction, ComponentInteraction, Context, CreateActionRow, CreateButton,
     CreateCommand, CreateEmbed, CreateEmbedFooter, CreateInteractionResponse,
     CreateInteractionResponseMessage,
 };
+use std::sync::Arc;
 
 const PAGE_SIZE: usize = 5;
 
-// Достаём фильмы из общей базы и сортируем по лайкам (а при равенстве — по просмотрам)
-fn get_sorted_movies() -> Vec<MovieInfo> {
-    let db = MOVIE_DB.lock().unwrap();
-    let mut list: Vec<MovieInfo> = db
-        .values()
-        .filter(|m| !m.likes.is_empty() || !m.watched.is_empty())
-        .cloned()
-        .collect();
-
-    list.sort_by(|a, b| {
-        b.likes
-            .len()
-            .cmp(&a.likes.len())
-            .then_with(|| b.watched.len().cmp(&a.watched.len()))
-    });
-
-    list
+async fn get_db(ctx: &Context) -> Option<Arc<Db>> {
+    let data = ctx.data.read().await;
+    data.get::<DbKey>().cloned()
 }
 
-fn build_page(page: usize) -> (CreateEmbed, Vec<CreateActionRow>) {
-    let movies = get_sorted_movies();
-
-    // Если оценок ещё нет, возвращаем заглушку без кнопок
+fn build_page(movies: &[MovieWithVotes], page: usize) -> (CreateEmbed, Vec<CreateActionRow>) {
+    // Если голосов ещё нет, возвращаем заглушку без кнопок
     if movies.is_empty() {
         let embed = CreateEmbed::new()
             .title("🏆 Топ фильмов сервера")
@@ -58,13 +43,11 @@ fn build_page(page: usize) -> (CreateEmbed, Vec<CreateActionRow>) {
             _ => format!("**{}.**", i + 1),
         };
 
+        let year = movie.year.as_deref().unwrap_or("—");
+
         description.push_str(&format!(
             "{} **{}** ({}) — 👁️ **{}** | ❤️ **{}**\n",
-            medal,
-            movie.title,
-            movie.year,
-            movie.watched.len(),
-            movie.likes.len()
+            medal, movie.title, year, movie.watched, movie.likes
         ));
     }
 
@@ -106,7 +89,37 @@ pub fn register() -> CreateCommand {
 }
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
-    let (embed, components) = build_page(0);
+    let Some(guild_id) = interaction.guild_id else {
+        let data =
+            CreateInteractionResponseMessage::new().content("Команда доступна только на сервере.");
+        let _ = interaction
+            .create_response(&ctx.http, CreateInteractionResponse::Message(data))
+            .await;
+        return;
+    };
+
+    let Some(db) = get_db(ctx).await else {
+        let data = CreateInteractionResponseMessage::new().content("База данных недоступна.");
+        let _ = interaction
+            .create_response(&ctx.http, CreateInteractionResponse::Message(data))
+            .await;
+        return;
+    };
+
+    let movies = match db.top_movies(guild_id.get()) {
+        Ok(movies) => movies,
+        Err(err) => {
+            eprintln!("Ошибка загрузки топа фильмов: {err:?}");
+            let data = CreateInteractionResponseMessage::new()
+                .content("Не удалось загрузить рейтинг фильмов.");
+            let _ = interaction
+                .create_response(&ctx.http, CreateInteractionResponse::Message(data))
+                .await;
+            return;
+        }
+    };
+
+    let (embed, components) = build_page(&movies, 0);
 
     let data = CreateInteractionResponseMessage::new()
         .embed(embed)
@@ -125,9 +138,27 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
     let Some(page_str) = component.data.custom_id.strip_prefix("topmovie_page_") else {
         return;
     };
-    let page: usize = page_str.parse().unwrap_or(0);
+    let Ok(page) = page_str.parse::<usize>() else {
+        return;
+    };
 
-    let (embed, components) = build_page(page);
+    let Some(guild_id) = component.guild_id else {
+        return;
+    };
+
+    let Some(db) = get_db(ctx).await else {
+        return;
+    };
+
+    let movies = match db.top_movies(guild_id.get()) {
+        Ok(movies) => movies,
+        Err(err) => {
+            eprintln!("Ошибка загрузки топа фильмов: {err:?}");
+            return;
+        }
+    };
+
+    let (embed, components) = build_page(&movies, page);
 
     let update = CreateInteractionResponse::UpdateMessage(
         CreateInteractionResponseMessage::new()
@@ -137,5 +168,46 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
 
     if let Err(err) = component.create_response(&ctx.http, update).await {
         eprintln!("Ошибка переключения страницы /topmovie: {err:?}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_movies(count: usize) -> Vec<MovieWithVotes> {
+        (0..count)
+            .map(|i| MovieWithVotes {
+                film_id: i as u64 + 1,
+                title: format!("Фильм {}", i + 1),
+                year: Some("2020".to_string()),
+                watched: 0,
+                likes: 0,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn empty_top_has_no_buttons() {
+        let (_, components) = build_page(&[], 0);
+        assert!(components.is_empty());
+    }
+
+    #[test]
+    fn single_page_has_no_navigation_buttons() {
+        let movies = sample_movies(PAGE_SIZE);
+        let (_, components) = build_page(&movies, 0);
+        assert!(components.is_empty());
+    }
+
+    #[test]
+    fn multiple_pages_have_navigation_and_clamp_page() {
+        let movies = sample_movies(PAGE_SIZE + 1);
+        let (_, components) = build_page(&movies, 0);
+        assert_eq!(components.len(), 1);
+
+        // Страница за пределами должна безопасно ограничиваться последней.
+        let (_, clamped) = build_page(&movies, 99);
+        assert_eq!(clamped.len(), 1);
     }
 }

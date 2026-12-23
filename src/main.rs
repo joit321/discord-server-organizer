@@ -1,4 +1,5 @@
 mod commands;
+mod db;
 
 use serenity::all::Message;
 use serenity::async_trait;
@@ -6,6 +7,7 @@ use serenity::model::application::{Command, Interaction};
 use serenity::model::gateway::Ready;
 use serenity::model::id::GuildId;
 use serenity::prelude::*;
+use std::sync::Arc;
 
 struct Handler {
     test_guild_id: Option<GuildId>,
@@ -52,8 +54,7 @@ impl EventHandler for Handler {
             Interaction::Component(component) => {
                 if component.data.custom_id.starts_with("movie_") {
                     commands::movie::handle_button(&ctx, &component).await
-                }
-                if component.data.custom_id.starts_with("topmovie_") {
+                } else if component.data.custom_id.starts_with("topmovie_") {
                     commands::topmovie::handle_button(&ctx, &component).await
                 }
             }
@@ -96,6 +97,17 @@ async fn main() {
     dotenvy::dotenv().ok();
     let token = std::env::var("DISCORD_TOKEN").expect("Токен DISCORD_TOKEN отсутствует в проекте!");
 
+    let db_path = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "data/bot.db".to_string());
+    let db_path = std::path::PathBuf::from(db_path.trim());
+    if let Some(parent) = db_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .unwrap_or_else(|err| panic!("Не удалось создать папку для БД: {err:?}"));
+        }
+    }
+    let db = db::Db::open(&db_path)
+        .unwrap_or_else(|err| panic!("Не удалось открыть базу данных {db_path:?}: {err:?}"));
+
     let intents = GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT
         | GatewayIntents::GUILDS
@@ -122,6 +134,8 @@ async fn main() {
         .event_handler(Handler { test_guild_id })
         .await
         .expect("Ошибка в создании клиента");
+
+    client.data.write().await.insert::<db::DbKey>(Arc::new(db));
 
     if let Err(why) = client.start().await {
         println!("Ошибка в старте клиента: {why:?}");

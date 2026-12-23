@@ -1,3 +1,4 @@
+use crate::db::{Db, DbKey, MovieMetadata, VoteType};
 use serde::Deserialize;
 use serenity::all::{
     ButtonStyle, CommandInteraction, CommandOptionType, ComponentInteraction, Context,
@@ -5,20 +6,7 @@ use serenity::all::{
     CreateInteractionResponse, CreateInteractionResponseMessage, EditInteractionResponse,
     ResolvedValue,
 };
-use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex};
-
-// Информация о фильме
-#[derive(Clone, Default)]
-pub struct MovieInfo {
-    pub title: String,
-    pub year: String,
-    pub likes: HashSet<u64>,
-    pub watched: HashSet<u64>,
-}
-
-pub static MOVIE_DB: LazyLock<Mutex<HashMap<u64, MovieInfo>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
+use std::sync::Arc;
 
 // Структуры JSON файла
 #[derive(Deserialize)]
@@ -66,18 +54,13 @@ pub fn register() -> CreateCommand {
         )
 }
 
-// Генерация кнопок с актуальными счётчиками
-fn build_buttons(film_id: u64) -> Vec<CreateActionRow> {
-    // Количество лайков и просмотров на фильме
-    let (watched_count, likes_count) = {
-        let stats = MOVIE_DB.lock().unwrap();
-        stats
-            .get(&film_id)
-            .map(|info| (info.watched.len(), info.likes.len()))
-            .unwrap_or((0, 0))
-    };
+async fn get_db(ctx: &Context) -> Option<Arc<Db>> {
+    let data = ctx.data.read().await;
+    data.get::<DbKey>().cloned()
+}
 
-    //Кнопки просмотров и лайков
+// Генерация кнопок с актуальными счётчиками
+fn build_buttons(film_id: u64, watched_count: u32, likes_count: u32) -> Vec<CreateActionRow> {
     let watched_btn = CreateButton::new(format!("movie_watched_{}", film_id))
         .label(format!("Хочу посмотреть ({})", watched_count))
         .emoji('👁')
@@ -98,6 +81,16 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         return;
     }
 
+    let Some(guild_id) = interaction.guild_id else {
+        let _ = interaction
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new().content("Команда доступна только на сервере."),
+            )
+            .await;
+        return;
+    };
+
     let query = interaction
         .data
         .options()
@@ -108,36 +101,62 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         })
         .unwrap_or("");
 
-    let api_key = std::env::var("KP_API_KEY").expect("Не найден KP_API_KEY в .env");
+    let api_key = match std::env::var("KP_API_KEY") {
+        Ok(value) if !value.trim().is_empty() => value,
+        _ => {
+            let _ = interaction
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new()
+                        .content("Ключ Кинопоиска не настроен: добавьте `KP_API_KEY` в `.env`."),
+                )
+                .await;
+            return;
+        }
+    };
+
     let client = reqwest::Client::new();
 
-    let res = client
+    let response = match client
         .get("https://kinopoiskapiunofficial.tech/api/v2.1/films/search-by-keyword")
         .header("X-API-KEY", api_key)
         .query(&[("keyword", query), ("page", "1")])
         .send()
-        .await;
-
-    let search_data: SearchResponse = match res {
-        Ok(resp) => match resp.json().await {
-            Ok(data) => data,
-            Err(err) => {
-                let _ = interaction
-                    .edit_response(
-                        &ctx.http,
-                        EditInteractionResponse::new()
-                            .content(format!("Ошибка разбора JSON от API: {err}")),
-                    )
-                    .await;
-                return;
-            }
-        },
+        .await
+    {
+        Ok(resp) => resp,
         Err(err) => {
             let _ = interaction
                 .edit_response(
                     &ctx.http,
                     EditInteractionResponse::new()
                         .content(format!("Ошибка запроса к Кинопоиску: {err}")),
+                )
+                .await;
+            return;
+        }
+    };
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let _ = interaction
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new()
+                    .content(format!("Кинопоиск вернул ошибку: {status}")),
+            )
+            .await;
+        return;
+    }
+
+    let search_data: SearchResponse = match response.json().await {
+        Ok(data) => data,
+        Err(err) => {
+            let _ = interaction
+                .edit_response(
+                    &ctx.http,
+                    EditInteractionResponse::new()
+                        .content(format!("Ошибка разбора JSON от API: {err}")),
                 )
                 .await;
             return;
@@ -159,13 +178,73 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let title_ru = film.name_ru.as_deref().unwrap_or("Без названия");
     let year = film.year.as_deref().unwrap_or("—");
 
-    // Сохранение в памяти название фильма и год (для списка)
-    {
-        let mut db = MOVIE_DB.lock().unwrap();
-        let entry = db.entry(film.film_id).or_default();
-        entry.title = title_ru.to_string();
-        entry.year = year.to_string();
+    let countries_text = if film.countries.is_empty() {
+        "—".to_string()
+    } else {
+        film.countries
+            .iter()
+            .map(|c| c.country.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let genres_text = if film.genres.is_empty() {
+        "—".to_string()
+    } else {
+        film.genres
+            .iter()
+            .map(|g| g.genre.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    let poster_url = film
+        .poster_url_preview
+        .as_ref()
+        .or(film.poster_url.as_ref())
+        .map(|url| url.replace("http://", "https://"));
+
+    let metadata = MovieMetadata {
+        film_id: film.film_id,
+        title: title_ru.to_string(),
+        original_title: film.name_en.clone().filter(|name| !name.trim().is_empty()),
+        year: Some(year.to_string()),
+        description: film.description.clone(),
+        rating: film.rating.clone(),
+        rating_vote_count: film.rating_vote_count,
+        duration: film.film_length.clone(),
+        countries: (countries_text != "—").then_some(countries_text.clone()),
+        genres: (genres_text != "—").then_some(genres_text.clone()),
+        poster_url: poster_url.clone(),
+    };
+
+    let Some(db) = get_db(ctx).await else {
+        let _ = interaction
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new().content("База данных недоступна."),
+            )
+            .await;
+        return;
+    };
+
+    let save_result = db
+        .upsert_movie(&metadata)
+        .and_then(|_| db.add_guild_movie(guild_id.get(), film.film_id));
+    if let Err(err) = save_result {
+        eprintln!("Ошибка сохранения фильма в БД: {err:?}");
+        let _ = interaction
+            .edit_response(
+                &ctx.http,
+                EditInteractionResponse::new().content("Не удалось сохранить фильм в базе."),
+            )
+            .await;
+        return;
     }
+
+    let (watched_count, likes_count) = db
+        .vote_counts(guild_id.get(), film.film_id)
+        .unwrap_or((0, 0));
 
     let header = match &film.name_en {
         Some(en) if !en.is_empty() => format!("{} / {} ({})", title_ru, en, year),
@@ -184,30 +263,9 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         _ => "Нет оценки".to_string(),
     };
 
-    // Собираем жанры и страны через запятую
-    let genres_text = if film.genres.is_empty() {
-        "—".to_string()
-    } else {
-        film.genres
-            .iter()
-            .map(|g| g.genre.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let countries_text = if film.countries.is_empty() {
-        "—".to_string()
-    } else {
-        film.countries
-            .iter()
-            .map(|c| c.country.as_str())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
     let length_text = film.film_length.as_deref().unwrap_or("—");
 
-    // Описание (обрезаем до 300 символов для прототипа)
+    // Описание (обрезаем до 300 символов для отображения)
     let mut desc = film
         .description
         .clone()
@@ -216,7 +274,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         desc = desc.chars().take(300).collect::<String>() + "...";
     }
 
-    // Собираем карточку прототипа
+    // Собираем карточку
     let mut embed = CreateEmbed::new()
         .title(header)
         .url(format!("https://kinopoisk.ru/film/{}", film.film_id))
@@ -227,55 +285,100 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         .field("Жанры", genres_text, false)
         .color(0xFFB347);
 
-    // Подставляем постер (меняем http:// на https://, чтобы Discord точно отобразил картинку)
-    if let Some(poster) = film
-        .poster_url_preview
-        .as_ref()
-        .or(film.poster_url.as_ref())
-    {
-        let secure_url = poster.replace("http://", "https://");
+    if let Some(secure_url) = poster_url {
         embed = embed.thumbnail(secure_url);
     }
 
     let response = EditInteractionResponse::new()
         .embed(embed)
-        .components(build_buttons(film.film_id));
+        .components(build_buttons(film.film_id, watched_count, likes_count));
 
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
         eprintln!("Ошибка отправки карточки: {err:?}");
     }
 }
 
+async fn respond_ephemeral(ctx: &Context, component: &ComponentInteraction, text: &str) {
+    let data = CreateInteractionResponseMessage::new()
+        .content(text)
+        .ephemeral(true);
+    if let Err(err) = component
+        .create_response(&ctx.http, CreateInteractionResponse::Message(data))
+        .await
+    {
+        eprintln!("Ошибка ответа на нажатие кнопки: {err:?}");
+    }
+}
+
 // Обработчик нажатий на кнопки
 pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
     let custom_id = component.data.custom_id.as_str();
-    let user_id = component.user.id.get();
 
-    let film_id: u64 = if let Some(id_str) = custom_id.strip_prefix("movie_like_") {
-        let id = id_str.parse().unwrap_or(0);
-        let mut stats = MOVIE_DB.lock().unwrap();
-        let entry = stats.entry(id).or_default();
-        if !entry.likes.remove(&user_id) {
-            entry.likes.insert(user_id);
-        }
-        id
+    let (vote, film_id) = if let Some(id_str) = custom_id.strip_prefix("movie_like_") {
+        (VoteType::Like, id_str.parse::<u64>())
     } else if let Some(id_str) = custom_id.strip_prefix("movie_watched_") {
-        let id = id_str.parse().unwrap_or(0);
-        let mut stats = MOVIE_DB.lock().unwrap();
-        let entry = stats.entry(id).or_default();
-        if !entry.watched.remove(&user_id) {
-            entry.watched.insert(user_id);
-        }
-        id
+        (VoteType::WantToWatch, id_str.parse::<u64>())
     } else {
         return;
     };
 
-    let update = CreateInteractionResponse::UpdateMessage(
-        CreateInteractionResponseMessage::new().components(build_buttons(film_id)),
-    );
+    let Ok(film_id) = film_id else {
+        return;
+    };
 
-    if let Err(err) = component.create_response(&ctx.http, update).await {
-        eprintln!("Ошибка обновления кнопок: {err:?}");
+    let Some(guild_id) = component.guild_id else {
+        return;
+    };
+
+    let Some(db) = get_db(ctx).await else {
+        respond_ephemeral(ctx, component, "База данных недоступна.").await;
+        return;
+    };
+
+    match db.toggle_vote(guild_id.get(), film_id, component.user.id.get(), vote) {
+        Ok(Some(_)) => {
+            let (watched_count, likes_count) =
+                db.vote_counts(guild_id.get(), film_id).unwrap_or((0, 0));
+
+            let update = CreateInteractionResponse::UpdateMessage(
+                CreateInteractionResponseMessage::new().components(build_buttons(
+                    film_id,
+                    watched_count,
+                    likes_count,
+                )),
+            );
+
+            if let Err(err) = component.create_response(&ctx.http, update).await {
+                eprintln!("Ошибка обновления кнопок: {err:?}");
+            }
+        }
+        Ok(None) => {
+            respond_ephemeral(
+                ctx,
+                component,
+                "Фильм не найден в базе. Запустите `/movie` заново.",
+            )
+            .await;
+        }
+        Err(err) => {
+            eprintln!("Ошибка голосования в БД: {err:?}");
+            respond_ephemeral(ctx, component, "Не удалось сохранить голос.").await;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buttons_show_counts_and_film_id() {
+        let rows = build_buttons(42, 3, 7);
+        assert_eq!(rows.len(), 1);
+        let debug = format!("{:?}", rows);
+        assert!(debug.contains("movie_watched_42"));
+        assert!(debug.contains("movie_like_42"));
+        assert!(debug.contains("Хочу посмотреть (3)"));
+        assert!(debug.contains("Нравится (7)"));
     }
 }
