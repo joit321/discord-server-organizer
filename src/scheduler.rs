@@ -52,6 +52,32 @@ fn local_date_key(settings: &GuildSettings, occurrence: DateTime<Utc>) -> String
     occurrence.with_timezone(&tz).format("%Y-%m-%d").to_string()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct AnnouncementWindow {
+    pub occurrence: DateTime<Utc>,
+    pub event_start: DateTime<Utc>,
+    pub run_key: String,
+}
+
+/// Окно публикации анонса: от момента анонса до старта события.
+/// Возвращает `None` до наступления ближайшего анонса, после старта события
+/// или при некорректных настройках расписания/таймзоны.
+pub(crate) fn announcement_window(
+    settings: &GuildSettings,
+    now_utc: DateTime<Utc>,
+) -> Option<AnnouncementWindow> {
+    let occurrence = latest_announcement_occurrence(settings, now_utc)?;
+    let event_start = event_start_for_occurrence(settings, occurrence)?;
+    if event_start <= occurrence || now_utc >= event_start {
+        return None;
+    }
+    Some(AnnouncementWindow {
+        occurrence,
+        event_start,
+        run_key: local_date_key(settings, occurrence),
+    })
+}
+
 pub async fn run_once(
     http: &Http,
     db: &Db,
@@ -111,18 +137,12 @@ async fn process_completions(
 }
 
 async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: DateTime<Utc>) {
-    let Some(occurrence) = latest_announcement_occurrence(settings, now_utc) else {
+    let Some(window) = announcement_window(settings, now_utc) else {
         return;
     };
 
-    let deadline = event_start_for_occurrence(settings, occurrence)
-        .filter(|event_start| *event_start > occurrence)
-        .unwrap_or_else(|| occurrence + Duration::days(1));
-    if now_utc >= deadline {
-        return;
-    }
-
-    let run_key = local_date_key(settings, occurrence);
+    let run_key = window.run_key;
+    let event_start = window.event_start;
     match db.has_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key) {
         Ok(true) => return,
         Ok(false) => {}
@@ -192,14 +212,6 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
             eprintln!("Планировщик: ошибка чтения фильма: {err:?}");
             return;
         }
-    };
-
-    let Some(event_start) = event_start_for_occurrence(settings, occurrence) else {
-        eprintln!(
-            "Планировщик: не удалось вычислить время события для гильдии {}",
-            settings.guild_id
-        );
-        return;
     };
 
     let embed = build_announcement_embed(&movie, top_movie, settings, event_start);
@@ -472,5 +484,80 @@ mod tests {
             build_announcement_content(&settings),
             "@here <@&42> 🎬 Киномарафон недели!"
         );
+    }
+
+    fn settings(day: u8, time: &str, event_day: u8, event_time: &str) -> GuildSettings {
+        let mut settings = GuildSettings::defaults(1);
+        settings.timezone = "Europe/Moscow".to_string();
+        settings.announce_day = day;
+        settings.announce_time = time.to_string();
+        settings.event_day = event_day;
+        settings.event_time = event_time.to_string();
+        settings
+    }
+
+    fn utc(value: &str) -> DateTime<Utc> {
+        crate::marathon::parse_utc(value).unwrap()
+    }
+
+    #[test]
+    fn announcement_window_opens_at_announcement_and_closes_at_event_start() {
+        let settings = settings(5, "18:00", 6, "17:00");
+
+        // Пятница 17:59 МСК — анонс ещё не наступил, прошлый уже после события.
+        assert!(announcement_window(&settings, utc("2026-12-25T14:59:59Z")).is_none());
+
+        // Пятница 18:00 МСК — окно открыто.
+        let window = announcement_window(&settings, utc("2026-12-25T15:00:00Z")).unwrap();
+        assert_eq!(
+            crate::marathon::format_utc(window.occurrence),
+            "2026-12-25T15:00:00Z"
+        );
+        assert_eq!(
+            crate::marathon::format_utc(window.event_start),
+            "2026-12-26T14:00:00Z"
+        );
+        assert_eq!(window.run_key, "2026-12-25");
+
+        // Суббота 16:59 МСК — всё ещё можно опубликовать/восстановить анонс.
+        assert!(announcement_window(&settings, utc("2026-12-26T13:59:59Z")).is_some());
+
+        // Суббота 17:00 МСК — старт события, окно закрыто.
+        assert!(announcement_window(&settings, utc("2026-12-26T14:00:00Z")).is_none());
+
+        // Воскресенье — просроченный анонс не публикуется.
+        assert!(announcement_window(&settings, utc("2026-12-27T10:00:00Z")).is_none());
+    }
+
+    #[test]
+    fn announcement_window_supports_same_day_event_after_announcement() {
+        let settings = settings(5, "18:00", 5, "21:00");
+        assert!(announcement_window(&settings, utc("2026-12-25T14:59:00Z")).is_none());
+        let window = announcement_window(&settings, utc("2026-12-25T15:00:00Z")).unwrap();
+        assert_eq!(
+            crate::marathon::format_utc(window.event_start),
+            "2026-12-25T18:00:00Z"
+        );
+        assert!(announcement_window(&settings, utc("2026-12-25T18:00:00Z")).is_none());
+    }
+
+    #[test]
+    fn next_week_gets_a_new_run_key_after_event() {
+        let settings = settings(5, "18:00", 6, "17:00");
+        let first = announcement_window(&settings, utc("2026-12-25T15:30:00Z")).unwrap();
+        let next = announcement_window(&settings, utc("2027-01-01T15:30:00Z")).unwrap();
+        assert_eq!(first.run_key, "2026-12-25");
+        assert_eq!(next.run_key, "2027-01-01");
+    }
+
+    #[test]
+    fn invalid_timezone_or_schedule_has_no_window() {
+        let mut broken = settings(5, "18:00", 6, "17:00");
+        broken.timezone = "Invalid/Zone".to_string();
+        assert!(announcement_window(&broken, utc("2026-12-25T15:30:00Z")).is_none());
+
+        let mut broken = settings(5, "25:99", 6, "17:00");
+        broken.announce_time = "25:99".to_string();
+        assert!(announcement_window(&broken, utc("2026-12-25T15:30:00Z")).is_none());
     }
 }

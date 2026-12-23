@@ -92,11 +92,8 @@ async fn handle_reaction(ctx: &Context, reaction: &Reaction, added: bool) {
     }
 
     let now_utc = Utc::now();
-    let Some(current_start) = parse_utc(&marathon.current_start_at) else {
-        return;
-    };
     // После старта события расписание не меняем.
-    if now_utc >= current_start {
+    if !reactions_open(&marathon, now_utc) {
         return;
     }
 
@@ -122,7 +119,13 @@ async fn handle_reaction(ctx: &Context, reaction: &Reaction, added: bool) {
     apply_schedule(ctx, &db, &marathon, &settings, now_utc).await;
 }
 
-fn load_reaction_counts(db: &Db, marathon_id: i64, threshold: u32) -> ReactionCounts {
+pub(crate) fn reactions_open(marathon: &Marathon, now_utc: DateTime<Utc>) -> bool {
+    parse_utc(&marathon.current_start_at)
+        .map(|current_start| now_utc < current_start)
+        .unwrap_or(false)
+}
+
+pub(crate) fn load_reaction_counts(db: &Db, marathon_id: i64, threshold: u32) -> ReactionCounts {
     let count = |emoji: &str| db.count_marathon_reactions(marathon_id, emoji).unwrap_or(0);
     let reached_at = |emoji: &str, count: u32| {
         if count >= threshold {
@@ -153,6 +156,65 @@ fn load_reaction_counts(db: &Db, marathon_id: i64, threshold: u32) -> ReactionCo
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ApplyOutcome {
+    Unchanged,
+    Cancelled,
+    Updated {
+        new_start: DateTime<Utc>,
+        status: &'static str,
+    },
+}
+
+/// Применяет накопленные реакции к состоянию киномарафона в БД.
+/// Discord-сообщения и события обновляет вызывающий код.
+pub(crate) fn apply_local_schedule(
+    db: &Db,
+    marathon: &Marathon,
+    settings: &GuildSettings,
+    now_utc: DateTime<Utc>,
+) -> Result<ApplyOutcome, String> {
+    let Some(current_start) = parse_utc(&marathon.current_start_at) else {
+        return Err(format!(
+            "некорректное текущее время киномарафона {}",
+            marathon.id
+        ));
+    };
+    if now_utc >= current_start {
+        return Ok(ApplyOutcome::Unchanged);
+    }
+    let Some(base_start) = parse_utc(&marathon.base_start_at) else {
+        return Err(format!(
+            "некорректное базовое время киномарафона {}",
+            marathon.id
+        ));
+    };
+
+    let threshold = settings.reaction_threshold.max(1);
+    let counts = load_reaction_counts(db, marathon.id, threshold);
+    match compute_desired_schedule(settings, base_start, &counts) {
+        DesiredSchedule::Cancel => {
+            db.cancel_marathon(marathon.id)
+                .map_err(|err| format!("ошибка отмены киномарафона: {err:?}"))?;
+            Ok(ApplyOutcome::Cancelled)
+        }
+        DesiredSchedule::Start(new_start) => {
+            let status = if new_start == base_start {
+                "scheduled"
+            } else {
+                "rescheduled"
+            };
+            let new_start_str = format_utc(new_start);
+            if marathon.current_start_at == new_start_str && marathon.status == status {
+                return Ok(ApplyOutcome::Unchanged);
+            }
+            db.update_marathon_start(marathon.id, &new_start_str, status)
+                .map_err(|err| format!("ошибка сохранения времени киномарафона: {err:?}"))?;
+            Ok(ApplyOutcome::Updated { new_start, status })
+        }
+    }
+}
+
 async fn apply_schedule(
     ctx: &Context,
     db: &Db,
@@ -160,34 +222,17 @@ async fn apply_schedule(
     settings: &GuildSettings,
     now_utc: DateTime<Utc>,
 ) {
-    let Some(base_start) = parse_utc(&marathon.base_start_at) else {
-        eprintln!(
-            "Реакции: некорректное базовое время киномарафона {}",
-            marathon.id
-        );
-        return;
+    let outcome = match apply_local_schedule(db, marathon, settings, now_utc) {
+        Ok(outcome) => outcome,
+        Err(err) => {
+            eprintln!("Реакции: {err}");
+            return;
+        }
     };
-    let Some(current_start) = parse_utc(&marathon.current_start_at) else {
-        eprintln!(
-            "Реакции: некорректное текущее время киномарафона {}",
-            marathon.id
-        );
-        return;
-    };
-    if now_utc >= current_start {
-        return;
-    }
 
-    let threshold = settings.reaction_threshold.max(1);
-    let counts = load_reaction_counts(db, marathon.id, threshold);
-    let decision = compute_desired_schedule(settings, base_start, &counts);
-
-    match decision {
-        DesiredSchedule::Cancel => {
-            if let Err(err) = db.cancel_marathon(marathon.id) {
-                eprintln!("Реакции: ошибка отмены киномарафона: {err:?}");
-                return;
-            }
+    match outcome {
+        ApplyOutcome::Unchanged => {}
+        ApplyOutcome::Cancelled => {
             if let Some(event_id) = marathon.scheduled_event_id {
                 if let Err(err) = GuildId::new(marathon.guild_id)
                     .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
@@ -199,20 +244,7 @@ async fn apply_schedule(
             let text = "❌ Киномарафон отменён по голосам участников. Фильм остаётся в активной предложке и может быть выбран снова в следующую пятницу.";
             publish_service_message(ctx, db, marathon, text, true).await;
         }
-        DesiredSchedule::Start(new_start) => {
-            let status = if new_start == base_start {
-                "scheduled"
-            } else {
-                "rescheduled"
-            };
-            let new_start_str = format_utc(new_start);
-            if marathon.current_start_at == new_start_str && marathon.status == status {
-                return;
-            }
-            if let Err(err) = db.update_marathon_start(marathon.id, &new_start_str, status) {
-                eprintln!("Реакции: ошибка сохранения времени киномарафона: {err:?}");
-                return;
-            }
+        ApplyOutcome::Updated { new_start, status } => {
             if let Some(event_id) = marathon.scheduled_event_id {
                 let end = new_start + Duration::minutes(marathon.duration_minutes as i64);
                 let builder = EditScheduledEvent::new()

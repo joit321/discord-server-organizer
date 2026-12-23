@@ -22,7 +22,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 
 ### Planned
 
-- Final testing and stabilization (stage 9).
+- Manual verification on a live Discord server using the checklist in [`TESTING.md`](TESTING.md) (Russian).
 
 ---
 
@@ -156,6 +156,63 @@ cargo check
 cargo test
 ```
 
+The automated tests cover ranking order, voting, settings, voice thresholds, schedule and timezone math (including DST), the announcement window, reaction priorities and transitions, completion and archiving, `/library` pagination, two-guild isolation, and state persistence across restarts. A manual checklist for a test Discord server is in [`TESTING.md`](TESTING.md) (Russian).
+
+---
+
+## Deployment (Linux / systemd)
+
+1. Build the release binary:
+
+```bash
+cargo build --release
+```
+
+2. Create a system user and directories (example):
+
+```bash
+sudo useradd --system --home /opt/discord-server-organizer --shell /usr/sbin/nologin discord-bot
+sudo mkdir -p /opt/discord-server-organizer /var/lib/discord-server-organizer
+sudo cp target/release/discord_bot_rust /opt/discord-server-organizer/
+sudo cp .env /opt/discord-server-organizer/.env
+sudo chown -R discord-bot:discord-bot /opt/discord-server-organizer /var/lib/discord-server-organizer
+sudo chmod 600 /opt/discord-server-organizer/.env
+```
+
+3. In `.env` set a persistent database path, e.g. `DATABASE_PATH=/var/lib/discord-server-organizer/bot.db`. The directory must be writable by `discord-bot`.
+
+4. Create `/etc/systemd/system/discord-server-organizer.service`:
+
+```ini
+[Unit]
+Description=Discord Server Organizer bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=discord-bot
+Group=discord-bot
+WorkingDirectory=/opt/discord-server-organizer
+EnvironmentFile=/opt/discord-server-organizer/.env
+ExecStart=/opt/discord-server-organizer/discord_bot_rust
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+5. Start the service and check logs:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now discord-server-organizer
+journalctl -u discord-server-organizer -f
+```
+
+SQLite migrations are applied automatically on startup. Back up the DB with `sqlite3 /var/lib/discord-server-organizer/bot.db ".backup '/backup/bot-$(date +%F).db'"` (or stop the service and copy the file). To restore: stop the service, replace the DB file, and start it again.
+
 ---
 
 ## Project structure
@@ -169,6 +226,7 @@ src/
 ├── reactions.rs             # reaction handling ❌/1️⃣/2️⃣/⬅️/➡️
 ├── completion.rs            # marathon completion and archiving
 ├── permissions.rs           # Manage Server / Administrator permission check
+├── workflow_tests.rs        # integration scenarios (weekly cycle, two guilds, restart)
 ├── db/mod.rs                # SQLite: migrations, models, repositories
 └── commands/
     ├── coin.rs              # /coin

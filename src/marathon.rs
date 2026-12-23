@@ -412,4 +412,72 @@ mod tests {
             DesiredSchedule::Start(utc("2026-12-25T22:00:00Z"))
         );
     }
+
+    #[test]
+    fn hour_tie_prefers_earlier_and_earliest_threshold_wins() {
+        let settings = fill_settings(GuildSettings::defaults(1));
+        let base = utc("2026-12-26T14:00:00Z");
+
+        let tie = ReactionCounts {
+            earlier: 3,
+            earlier_reached_at: Some("2026-12-25T15:00:00Z".to_string()),
+            later: 3,
+            later_reached_at: Some("2026-12-25T15:00:00Z".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_desired_schedule(&settings, base, &tie),
+            DesiredSchedule::Start(utc("2026-12-26T13:00:00Z"))
+        );
+
+        let later_first = ReactionCounts {
+            earlier: 3,
+            earlier_reached_at: Some("2026-12-25T15:05:00Z".to_string()),
+            later: 3,
+            later_reached_at: Some("2026-12-25T15:01:00Z".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_desired_schedule(&settings, base, &later_first),
+            DesiredSchedule::Start(utc("2026-12-26T15:00:00Z"))
+        );
+    }
+
+    #[test]
+    fn dst_transition_uses_correct_utc_offset() {
+        let mut settings = fill_settings(GuildSettings::defaults(1));
+        settings.timezone = "Europe/Berlin".to_string();
+        settings.announce_day = 5;
+        settings.announce_time = "18:00".to_string();
+        settings.event_day = 7;
+        settings.event_time = "17:00".to_string();
+
+        // Пятница 27.03.2026 18:00 CET = 17:00 UTC; воскресенье 29.03 уже CEST (UTC+2).
+        let occurrence = utc("2026-03-27T17:00:00Z");
+        let event = event_start_for_occurrence(&settings, occurrence).unwrap();
+        assert_eq!(format_utc(event), "2026-03-29T15:00:00Z");
+
+        // Осенью 25.10.2026 Берлин возвращается на CET (UTC+1).
+        let occurrence = utc("2026-10-23T16:00:00Z");
+        let event = event_start_for_occurrence(&settings, occurrence).unwrap();
+        assert_eq!(format_utc(event), "2026-10-25T16:00:00Z");
+    }
+
+    #[test]
+    fn below_threshold_keeps_base_schedule() {
+        let settings = fill_settings(GuildSettings::defaults(1));
+        let base = utc("2026-12-26T14:00:00Z");
+        let counts = ReactionCounts {
+            saturday: 2,
+            sunday: 2,
+            earlier: 2,
+            later: 2,
+            cancel: 2,
+            ..Default::default()
+        };
+        assert_eq!(
+            compute_desired_schedule(&settings, base, &counts),
+            DesiredSchedule::Start(base)
+        );
+    }
 }

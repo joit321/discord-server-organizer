@@ -6,6 +6,8 @@ mod permissions;
 mod reactions;
 mod scheduler;
 mod test_mode;
+#[cfg(test)]
+mod workflow_tests;
 
 use serenity::all::{Message, Reaction};
 use serenity::async_trait;

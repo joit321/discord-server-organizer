@@ -24,7 +24,7 @@ English version: [`README.en.md`](README.en.md).
 
 ### Планируется
 
-- Финальное тестирование и стабилизация (этап 9).
+- Ручная проверка на реальном Discord-сервере по чек-листу [`TESTING.md`](TESTING.md).
 
 ---
 
@@ -158,6 +158,63 @@ cargo check
 cargo test
 ```
 
+Автотесты покрывают сортировку рейтинга, голосование, настройки, пороги войса, расчёт расписания и таймзон (включая DST), окно публикации анонса, приоритеты и переходы реакций, завершение и архив, пагинацию `/library`, изоляцию двух гильдий и сохранение состояния после перезапуска. Ручной чек-лист для проверки на тестовом Discord-сервере — в [`TESTING.md`](TESTING.md).
+
+---
+
+## Деплой (Linux / systemd)
+
+1. Соберите релизный бинарник:
+
+```bash
+cargo build --release
+```
+
+2. Создайте системного пользователя и каталоги (пример):
+
+```bash
+sudo useradd --system --home /opt/discord-server-organizer --shell /usr/sbin/nologin discord-bot
+sudo mkdir -p /opt/discord-server-organizer /var/lib/discord-server-organizer
+sudo cp target/release/discord_bot_rust /opt/discord-server-organizer/
+sudo cp .env /opt/discord-server-organizer/.env
+sudo chown -R discord-bot:discord-bot /opt/discord-server-organizer /var/lib/discord-server-organizer
+sudo chmod 600 /opt/discord-server-organizer/.env
+```
+
+3. В `.env` укажите постоянный путь к БД, например `DATABASE_PATH=/var/lib/discord-server-organizer/bot.db`. Каталог должен быть доступен на запись пользователю `discord-bot`.
+
+4. Создайте `/etc/systemd/system/discord-server-organizer.service`:
+
+```ini
+[Unit]
+Description=Discord Server Organizer bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=discord-bot
+Group=discord-bot
+WorkingDirectory=/opt/discord-server-organizer
+EnvironmentFile=/opt/discord-server-organizer/.env
+ExecStart=/opt/discord-server-organizer/discord_bot_rust
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target
+```
+
+5. Запустите сервис и проверьте логи:
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now discord-server-organizer
+journalctl -u discord-server-organizer -f
+```
+
+Миграции SQLite применяются автоматически при старте бота. Для резервной копии БД используйте `sqlite3 /var/lib/discord-server-organizer/bot.db ".backup '/backup/bot-$(date +%F).db'"` (или остановите сервис и скопируйте файл). Восстановление: остановить сервис, заменить файл БД, запустить сервис снова.
+
 ---
 
 ## Структура проекта
@@ -171,6 +228,7 @@ src/
 ├── reactions.rs             # обработка реакций ❌/1️⃣/2️⃣/⬅️/➡️
 ├── completion.rs            # завершение киномарафона и перенос в архив
 ├── permissions.rs           # проверка прав Manage Server / Administrator
+├── workflow_tests.rs        # интеграционные сценарии (недельный цикл, 2 гильдии, рестарт)
 ├── db/mod.rs                # SQLite: миграции, модели и репозитории
 └── commands/
     ├── coin.rs              # /coin
