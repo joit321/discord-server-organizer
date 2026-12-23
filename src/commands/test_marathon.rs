@@ -4,8 +4,8 @@ use crate::permissions::has_manage_permissions;
 use chrono::{Duration, Utc};
 use serenity::all::{
     ChannelId, CommandInteraction, CommandOptionType, Context, CreateAllowedMentions,
-    CreateCommand, CreateCommandOption, CreateInteractionResponse,
-    CreateInteractionResponseMessage, CreateMessage, GuildId, Permissions, ScheduledEventId,
+    CreateCommand, CreateCommandOption, CreateMessage, EditInteractionResponse, GuildId,
+    Permissions, ScheduledEventId,
 };
 use std::sync::Arc;
 
@@ -43,13 +43,8 @@ fn cleanup_requested(interaction: &CommandInteraction) -> bool {
 }
 
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
-    let message = CreateInteractionResponseMessage::new()
-        .content(text)
-        .ephemeral(true);
-    if let Err(err) = interaction
-        .create_response(&ctx.http, CreateInteractionResponse::Message(message))
-        .await
-    {
+    let response = EditInteractionResponse::new().content(text);
+    if let Err(err) = interaction.edit_response(&ctx.http, response).await {
         eprintln!("Ошибка ответа на /testmarathon: {err:?}");
     }
 }
@@ -128,6 +123,13 @@ fn select_movie_for_test(
 }
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
+    // Откладываем эфемерный ответ, чтобы не упереться в лимит Discord в 3 секунды:
+    // команда делает несколько сетевых запросов (сообщение, реакции, событие).
+    if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
+        eprintln!("Ошибка defer на /testmarathon: {err:?}");
+        return;
+    }
+
     let Some(guild_id) = interaction.guild_id else {
         respond_ephemeral(ctx, interaction, "Команда доступна только на сервере.").await;
         return;
