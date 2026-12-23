@@ -1,85 +1,155 @@
-# DiscordServerOrganizer
+# Discord Server Organizer
 
-**Discord-бот на Rust для организации жизни сервера:** он помогает планировать события о совместном просмотре фильма, вести подсчёт участников в голосовых каналах и уведомлять об этом в чат, когда происходит тусовка. А также выбирать фильм для совместного просмотра и ставить реакции фильму, составляя личную медиатеку сервера.
+Discord-бот на Rust для организации жизни сервера: уведомляет о сборе участников в голосовых каналах, ищет фильмы через Кинопоиск, собирает рейтинг фильмов сервера и помогает проводить совместные киновечера.
 
-**A Discord bot written in Rust to help organize your server:** schedule movie watch events, track voice channel activity and send chat alerts when people hang out, pick movies for group viewing, and react to titles to build a personal server media library.
-
----
-
-## Возможности · Features
-
-- Создание и планирование событий · Create and schedule events
-- Уведомление о тусовке в голосовом канале · Voice channel activity alerts when people gather
-- Предложения фильмов для совместного вечера · Suggest movies for a movie night and rate/react to build a server media library
-- Парсинг фильмов через Kinopoisk с красивыми карточками · Fetch and display movie details with rich cards via Kinopoisk
-- Автоматизация повседневной организации сервера · Automate everyday server organization
-
-> Проект находится в разработке. Возможности могут меняться.  
-> This project is under development. Features may change.
+Проект находится в активной разработке. Актуальные требования и план — в [`SPEC.md`](SPEC.md) и [`PLAN.md`](PLAN.md), текущий статус — в [`PROGRESS.md`](PROGRESS.md).
 
 ---
 
-## Требования · Requirements
+## Возможности
 
-- [Rust](https://www.rust-lang.org/tools/install)
-- Аккаунт Discord и приложение-бот, созданное в [Discord Developer Portal](https://discord.com/developers/applications)
-- API-ключ Кинопоиска от [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/) (он бесплатный)
+- **Голосовые уведомления** — бот пишет в заданный текстовый канал, когда в голосовом канале собирается достаточно людей или компания начинает играть в одну игру. Пороги и канал настраиваются для каждого сервера.
+- **`/movie`** — поиск фильма через Kinopoisk API Unofficial, красивая карточка с постером, рейтингом, жанрами и описанием. Под карточкой кнопки «Хочу посмотреть» и «Нравится».
+- **`/topmovie`** — рейтинг фильмов сервера по лайкам (при равенстве — по «хочу посмотреть») с постраничной навигацией.
+- **`/settings`** — настройки сервера (доступно пользователям с правом «Управление сервером» или «Администратор»).
+- **Базовые команды** — `/hello`, `/coin`, `/8ball`, а также текстовая команда `!ping`.
+- **Мультигильдийность** — данные фильмов, голоса и настройки изолированы по серверам; все данные хранятся в SQLite и переживают перезапуск.
+- **Тестовый режим** — при указании `GUILD_ID` бот работает только на выбранном сервере.
 
-- [Rust](https://www.rust-lang.org/tools/install)
-- A Discord account and a bot application created in the [Discord Developer Portal](https://discord.com/developers/applications)
-- A free Kinopoisk API key from [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/)
+### Планируется
 
-## Настройка · Configuration
+- Еженедельный киномарафон: пятничный анонс топ-1 фильма, событие Discord, реакции отмены/переноса.
+- Автоматический перенос просмотренного фильма в кино-библиотеку сервера и команда `/library`.
 
-Создайте в корне проекта файл `.env` и добавьте в него необходимые переменные:
+---
 
-Create a `.env` file in the project root and add the required variables:
+## Команды
+
+| Команда | Описание |
+|---|---|
+| `/hello` | Поздороваться с ботом |
+| `/coin` | Подбросить монетку |
+| `/8ball <question>` | Задать вопрос магическому шару |
+| `/movie <name>` | Найти фильм на Кинопоиске и показать карточку с кнопками голосования |
+| `/topmovie` | Показать рейтинг фильмов сервера |
+| `/settings` | Настройки сервера (см. ниже) |
+| `!ping` | Проверить, что бот отвечает |
+
+### Подкоманды `/settings`
+
+| Подкоманда | Что меняет |
+|---|---|
+| `view` | Показать текущие настройки сервера |
+| `voice-channel <channel>` | Текстовый канал для уведомлений о войсе |
+| `movie-channel <channel>` | Текстовый канал для анонсов кино |
+| `movie-voice-channel <channel>` | Голосовой канал для события киномарафона |
+| `crowd-threshold <value>` | Порог людей в войсе (по умолчанию `3`) |
+| `game-threshold <value>` | Порог игроков в одной игре (по умолчанию `2`) |
+| `reaction-threshold <value>` | Порог одинаковых реакций для отмены/переноса (по умолчанию `3`) |
+| `announce-schedule [day] [time]` | День и время анонса (по умолчанию пт `18:00`) |
+| `event-schedule [day] [time]` | Базовые день и время события (по умолчанию сб `17:00`) |
+| `timezone <value>` | Часовой пояс IANA (по умолчанию `Europe/Moscow`) |
+| `duration <minutes>` | Длительность события в минутах (по умолчанию `120`) |
+| `ping [everyone] [role] [remove-role]` | Кого пинговать в анонсе (по умолчанию `@here`) |
+
+---
+
+## Требования
+
+- [Rust](https://www.rust-lang.org/tools/install) (edition 2024)
+- Аккаунт Discord и приложение-бот из [Discord Developer Portal](https://discord.com/developers/applications)
+- Бесплатный API-ключ [Kinopoisk API Unofficial](https://kinopoiskapiunofficial.tech/)
+
+---
+
+## Настройка
+
+Создайте в корне проекта файл `.env`:
 
 ```env
 DISCORD_TOKEN=your_discord_bot_token
 KP_API_KEY=your_kinopoisk_api_key
+
+# Необязательные переменные
 GUILD_ID=your_discord_server_id
 VOICE_ANNOUNCE_CHANNEL_ID=your_discord_announce_channel_id
+DATABASE_PATH=data/bot.db
 ```
 
-## Установка и запуск · Installation and usage
+| Переменная | Обязательна | Назначение |
+|---|---|---|
+| `DISCORD_TOKEN` | да | Токен бота |
+| `KP_API_KEY` | да (для `/movie`) | Ключ Kinopoisk API Unofficial |
+| `GUILD_ID` | нет | Включает тестовый режим: команды регистрируются только на этом сервере, события других серверов игнорируются |
+| `VOICE_ANNOUNCE_CHANNEL_ID` | нет | Канал для уведомлений о войсе по умолчанию, если он не задан через `/settings` |
+| `DATABASE_PATH` | нет | Путь к файлу SQLite (по умолчанию `data/bot.db`) |
 
-1. Склонируйте репозиторий · Clone the repository:
+Секреты и файл `.env` не должны попадать в репозиторий.
 
-   ```bash
-   git clone https://github.com/USERNAME/discord-server-organizer.git
-   cd discord-server-organizer
-   ```
+### Настройка бота в Discord Developer Portal
 
-2. Настройте переменные окружения (файл .env), необходимые боту (см. выше «Настройка»). Не добавляйте токен Discord в исходный код или Git.
-Configure the required environment variables in a .env file (see Configuration above). Never commit your Discord token or put it in source code.
+1. Создайте приложение и бота, скопируйте токен в `DISCORD_TOKEN`.
+2. Во вкладке **Bot → Privileged Gateway Intents** включите:
+   - **Message Content Intent** — для обработки `!ping`;
+   - **Presence Intent** — для отслеживания совместных игр в голосовых каналах.
+3. Пригласите бота на сервер со следующими правами:
+   - View Channels, Send Messages, Embed Links, Read Message History;
+   - Mention Everyone — для пинга `@here` в уведомлениях и анонсах (если канал не разрешает `@here`, бот не сможет упомянуть всех);
+   - Use Application Commands (slash-команды).
 
-3. Запустите проект · Run the project:
+---
 
-    ```bash
-    cargo run
-    ```
+## Запуск
 
-Перед запуском проверьте инструкции в проекте: способ настройки токена и необходимые переменные окружения зависят от реализации бота.
-Check the project instructions before running: token setup and required environment variables depend on the bot implementation.
+```bash
+cargo run
+```
 
-## Настройка Discord-бота · Discord bot setup
+При первом запуске бот сам создаст файл базы данных (по умолчанию `data/bot.db`) и применит миграции.
 
-Создайте приложение в Discord Developer Portal, добавьте к нему бота и пригласите его на сервер с необходимыми разрешениями. Выдавайте только те разрешения, которые действительно нужны функциям бота.
+Проверка проекта и тесты:
 
-Create an application in the Discord Developer Portal, add a bot to it, and invite it to your server with the permissions it needs. Grant only the permissions required for its features.
+```bash
+cargo check
+cargo test
+```
 
-## Разработка · Development
+---
 
-Проверить проект и запустить тесты · Check the project and run tests:
+## Структура проекта
 
-    ```bash
-    cargo check
-    cargo test
-    ```
-    
-## Лицензия · License
+```
+src/
+├── main.rs                  # запуск бота, обработчики событий, регистрация команд
+├── test_mode.rs             # проверка тестового режима по GUILD_ID
+├── db/mod.rs                # SQLite: миграции, модели и репозитории
+└── commands/
+    ├── coin.rs              # /coin
+    ├── eight_ball.rs        # /8ball
+    ├── hello.rs             # /hello
+    ├── movie.rs             # /movie и кнопки голосования
+    ├── topmovie.rs          # /topmovie и пагинация
+    ├── settings.rs          # /settings
+    └── voice_radar.rs       # уведомления о голосовых каналах
+```
+
+---
+
+## Хранение данных
+
+Все пользовательские данные хранятся в SQLite:
+
+- `guild_settings` — настройки серверов;
+- `movies` — справочник фильмов Кинопоиска;
+- `guild_movies` — активная предложка фильмов сервера;
+- `movie_votes` — лайки и «хочу посмотреть»;
+- `movie_library` — архив просмотренных фильмов (задел на будущее);
+- `marathons`, `marathon_reactions` — киномарафоны и реакции (задел на будущее).
+
+Схема версионируется через таблицу `schema_migrations`.
+
+---
+
+## Лицензия
 
 Проект распространяется под лицензией MIT. Полный текст см. в файле [LICENSE](LICENSE).
-
-This project is licensed under the MIT License. See the [LICENSE](LICENSE) file for the full text.
