@@ -4,6 +4,8 @@ Discord-бот на Rust для организации жизни сервера
 
 Проект находится в активной разработке. Актуальные требования и план — в [`SPEC.md`](SPEC.md) и [`PLAN.md`](PLAN.md), текущий статус — в [`PROGRESS.md`](PROGRESS.md).
 
+English version: [`README.en.md`](README.en.md).
+
 ---
 
 ## Возможности
