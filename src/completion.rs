@@ -28,6 +28,9 @@ pub async fn finish_marathon(
     completed_at: DateTime<Utc>,
     manual: bool,
 ) -> bool {
+    if marathon.is_test {
+        return false;
+    }
     let movie = db.get_movie(marathon.film_id).ok().flatten();
     let (watched_count, likes_count) = db
         .vote_counts(marathon.guild_id, marathon.film_id)
@@ -127,6 +130,7 @@ mod tests {
             duration_minutes: duration,
             status: "scheduled".to_string(),
             service_message_id: None,
+            is_test: false,
         }
     }
 

@@ -16,6 +16,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 - **Reaction controls** — ❌ cancels the marathon, 1️⃣/2️⃣ choose Saturday/Sunday, ⬅️/➡️ shift the time by one hour; the reaction threshold is configurable via `/settings`.
 - **Completion and archive** — after the event ends, the movie is automatically moved from suggestions to the server library with its recorded votes; admins can complete a marathon manually with `/finish`.
 - **`/library`** — server movie library with 5 movies per page.
+- **`/testmarathon`** — admin-only test marathon announcement: posts a “TEST” card with reactions and a test Discord event without changing the real schedule, votes, or archive.
 - **Basic commands** — `/hello`, `/coin`, `/8ball`, and the text command `!ping`.
 - **Multi-guild support** — movie data, votes, and settings are isolated per server; all data is stored in SQLite and survives restarts.
 - **Test mode** — when `GUILD_ID` is set, the bot works only on that server.
@@ -38,6 +39,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 | `/settings` | Server settings (see below) |
 | `/finish` | Manually complete the active marathon and move the movie to the archive (Manage Server / Administrator) |
 | `/library` | Server movie library: watched movies with pagination |
+| `/testmarathon [cleanup]` | Test announcement with reactions and a Discord event (Manage Server / Administrator); `cleanup:true` cancels active test marathons and deletes their events |
 | `!ping` | Check that the bot responds |
 
 ### `/settings` subcommands
@@ -89,6 +91,18 @@ After the event ends (start + `duration`), the scheduler automatically completes
 - archiving is idempotent, and overdue events are processed on the next bot startup.
 
 Admins can finish an active marathon early with `/finish`. `/library` shows the archive with 5 movies per page (title, year, viewing date, likes and “want to watch” counts) with navigation buttons.
+
+### Test announcement `/testmarathon`
+
+Available to admins (`Manage Server` / `Administrator`), this command checks announcements and reactions on a live server without waiting for the schedule or affecting real data:
+
+- posts a 🧪-marked announcement in `movie-channel` without pings (uses the server's top movie, or a safe “Тестовый фильм” placeholder when suggestions are empty);
+- adds `❌`, `1️⃣`, `2️⃣`, `⬅️`, `➡️` reactions and creates a test Discord event in `movie-voice-channel` for the next configured event time (at least 2 hours ahead);
+- reactions follow the same rules and update only the test event/message;
+- the test marathon is ignored by the scheduler, does not block real announcements, does not change votes, and never appears in `/library`;
+- `/testmarathon cleanup:true` cancels active test marathons and deletes their Discord events; running `/testmarathon` again also cleans up previous test announcements.
+
+If the test announcement uses a real movie from suggestions, its votes and `/topmovie` position stay unchanged. Reactions are ignored after the test event starts, just like for a real marathon.
 
 ---
 
@@ -156,7 +170,7 @@ cargo check
 cargo test
 ```
 
-The automated tests cover ranking order, voting, settings, voice thresholds, schedule and timezone math (including DST), the announcement window, reaction priorities and transitions, completion and archiving, `/library` pagination, two-guild isolation, and state persistence across restarts. A manual checklist for a test Discord server is in [`TESTING.md`](TESTING.md) (Russian).
+The automated tests cover ranking order, voting, settings, voice thresholds, schedule and timezone math (including DST), the announcement window, reaction priorities and transitions, completion and archiving, test marathon isolation from the real schedule, `/library` pagination, two-guild isolation, and state persistence across restarts. A manual checklist for a test Discord server is in [`TESTING.md`](TESTING.md) (Russian).
 
 ---
 
@@ -237,6 +251,7 @@ src/
     ├── settings.rs          # /settings
     ├── finish.rs            # /finish
     ├── library.rs           # /library and pagination
+    ├── test_marathon.rs     # /testmarathon — test announcement and cleanup
     └── voice_radar.rs       # voice channel alerts
 ```
 

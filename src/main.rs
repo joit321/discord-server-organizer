@@ -98,6 +98,7 @@ impl EventHandler for Handler {
                 "settings" => commands::settings::run(&ctx, &command).await,
                 "finish" => commands::finish::run(&ctx, &command).await,
                 "library" => commands::library::run(&ctx, &command).await,
+                "testmarathon" => commands::test_marathon::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
             Interaction::Component(component) => {
@@ -126,6 +127,7 @@ impl EventHandler for Handler {
             commands::settings::register(),
             commands::finish::register(),
             commands::library::register(),
+            commands::test_marathon::register(),
         ];
 
         if let Some(guild) = self.test_guild_id {

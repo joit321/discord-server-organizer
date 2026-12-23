@@ -6,8 +6,9 @@ use crate::marathon::{
 use chrono::{DateTime, Duration, Utc};
 use chrono_tz::Tz;
 use serenity::all::{
-    ChannelId, CreateAllowedMentions, CreateEmbed, CreateMessage, CreateScheduledEvent, GuildId,
-    Http, Message, ReactionType, RoleId, ScheduledEventType, Timestamp,
+    ChannelId, CreateAllowedMentions, CreateEmbed, CreateEmbedFooter, CreateMessage,
+    CreateScheduledEvent, GuildId, Http, Message, ReactionType, RoleId, ScheduledEventType,
+    Timestamp,
 };
 use std::collections::HashSet;
 use std::sync::{Arc, LazyLock, Mutex};
@@ -214,7 +215,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         }
     };
 
-    let embed = build_announcement_embed(&movie, top_movie, settings, event_start);
+    let embed = build_announcement_embed(&movie, top_movie, settings, event_start, false);
     let allowed = build_allowed_mentions(settings);
     let message = CreateMessage::new()
         .content(build_announcement_content(settings))
@@ -240,6 +241,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         &movie,
         event_start,
         ChannelId::new(voice_channel_id),
+        false,
     )
     .await
     {
@@ -337,14 +339,19 @@ fn build_allowed_mentions(settings: &GuildSettings) -> CreateAllowedMentions {
     allowed
 }
 
-fn build_announcement_embed(
+pub(crate) fn build_announcement_embed(
     movie: &MovieMetadata,
     top: &MovieWithVotes,
     settings: &GuildSettings,
     start_utc: DateTime<Utc>,
+    is_test: bool,
 ) -> CreateEmbed {
     let year = movie.year.as_deref().unwrap_or("—");
-    let title = format!("🎬 Киномарафон: {} ({})", movie.title, year);
+    let title = if is_test {
+        format!("🧪 ТЕСТ: Киномарафон: {} ({})", movie.title, year)
+    } else {
+        format!("🎬 Киномарафон: {} ({})", movie.title, year)
+    };
 
     let mut description = movie
         .description
@@ -409,10 +416,16 @@ fn build_announcement_embed(
         embed = embed.thumbnail(poster_url);
     }
 
+    if is_test {
+        embed = embed.footer(CreateEmbedFooter::new(
+            "🧪 Тестовый анонс: реакции проверяются, но не меняют реальное расписание и архив",
+        ));
+    }
+
     embed
 }
 
-async fn add_reactions(http: &Http, message: &Message) {
+pub(crate) async fn add_reactions(http: &Http, message: &Message) {
     for emoji in ALL_REACTION_EMOJIS {
         if let Err(err) = message
             .react(http, ReactionType::Unicode(emoji.to_string()))
@@ -426,19 +439,34 @@ async fn add_reactions(http: &Http, message: &Message) {
     }
 }
 
-async fn create_discord_event(
+pub(crate) async fn create_discord_event(
     http: &Http,
     settings: &GuildSettings,
     movie: &MovieMetadata,
     start_utc: DateTime<Utc>,
     voice_channel_id: ChannelId,
+    is_test: bool,
 ) -> serenity::Result<u64> {
     let end_utc = start_utc + Duration::minutes(settings.event_duration_minutes as i64);
-    let name = truncate_chars(&format!("Киномарафон: {}", movie.title), 100);
-    let description = truncate_chars(
-        &format!("Совместный просмотр фильма «{}»", movie.title),
-        1000,
-    );
+    let name = if is_test {
+        truncate_chars(&format!("🧪 ТЕСТ: Киномарафон: {}", movie.title), 100)
+    } else {
+        truncate_chars(&format!("Киномарафон: {}", movie.title), 100)
+    };
+    let description = if is_test {
+        truncate_chars(
+            &format!(
+                "Тестовое событие для проверки анонса и реакций. Фильм «{}» не будет добавлен в архив.",
+                movie.title
+            ),
+            1000,
+        )
+    } else {
+        truncate_chars(
+            &format!("Совместный просмотр фильма «{}»", movie.title),
+            1000,
+        )
+    };
 
     let builder =
         CreateScheduledEvent::new(ScheduledEventType::Voice, name, Timestamp::from(start_utc))

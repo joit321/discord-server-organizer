@@ -5,5 +5,6 @@ pub mod hello;
 pub mod library;
 pub mod movie;
 pub mod settings;
+pub mod test_marathon;
 pub mod topmovie;
 pub mod voice_radar;

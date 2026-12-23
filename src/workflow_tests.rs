@@ -593,3 +593,89 @@ fn overdue_marathon_is_completed_on_next_startup_tick() {
         format_utc(parse_utc("2026-12-26T14:00:00Z").unwrap() + Duration::minutes(120))
     );
 }
+
+#[test]
+fn test_marathon_reactions_do_not_touch_real_schedule_or_archive() {
+    let db = Db::open_in_memory().unwrap();
+    const GUILD: u64 = 111;
+    let settings = settings_for(&db, GUILD, "Europe/Moscow", 2, 501, 601);
+    seed_film(&db, GUILD, 601, "Реальный фильм", 3, 0);
+
+    // Реальный марафон создаётся отдельно.
+    let real_id = create_marathon(
+        &db,
+        GUILD,
+        601,
+        501,
+        1301,
+        1302,
+        "2026-12-26T14:00:00Z",
+        settings.event_duration_minutes,
+    );
+
+    // Тестовый анонс не занимает активный марафон и не блокирует реальный.
+    let test_id = db
+        .create_test_marathon(&NewMarathon {
+            guild_id: GUILD,
+            film_id: 601,
+            announcement_channel_id: Some(501),
+            announcement_message_id: Some(1303),
+            scheduled_event_id: Some(1304),
+            base_start_at: "2026-12-26T14:00:00Z".to_string(),
+            current_start_at: "2026-12-26T14:00:00Z".to_string(),
+            duration_minutes: 120,
+        })
+        .unwrap();
+    assert_eq!(db.get_active_marathon(GUILD).unwrap().unwrap().id, real_id);
+    assert_eq!(db.list_active_marathons().unwrap().len(), 1);
+    assert_eq!(
+        db.get_marathon_by_message(1303).unwrap().unwrap().id,
+        test_id
+    );
+    assert!(db.get_marathon_by_message(1303).unwrap().unwrap().is_test);
+
+    let before_start = parse_utc("2026-12-25T16:00:00Z").unwrap();
+    db.add_marathon_reaction(test_id, 1, EMOJI_SUNDAY).unwrap();
+    db.add_marathon_reaction(test_id, 2, EMOJI_SUNDAY).unwrap();
+    let test_marathon = db.get_marathon_by_message(1303).unwrap().unwrap();
+    assert_eq!(
+        apply_local_schedule(&db, &test_marathon, &settings, before_start).unwrap(),
+        ApplyOutcome::Updated {
+            new_start: parse_utc("2026-12-27T14:00:00Z").unwrap(),
+            status: "rescheduled",
+        }
+    );
+    assert_eq!(
+        db.get_marathon_by_message(1303)
+            .unwrap()
+            .unwrap()
+            .current_start_at,
+        "2026-12-27T14:00:00Z"
+    );
+    // Реальный марафон не изменился.
+    let real = db.get_active_marathon(GUILD).unwrap().unwrap();
+    assert_eq!(real.current_start_at, "2026-12-26T14:00:00Z");
+    assert_eq!(real.status, "scheduled");
+
+    // Завершение тестового марафона невозможно, фильм и голоса остаются.
+    let result = db
+        .complete_marathon_and_archive(test_id, GUILD, 601, "2026-12-27T16:00:00Z", false)
+        .unwrap();
+    assert!(!result.transitioned && !result.archived);
+    assert!(db.library(GUILD).unwrap().is_empty());
+    assert_eq!(db.vote_counts(GUILD, 601).unwrap(), (0, 3));
+    assert_eq!(db.top_movies(GUILD).unwrap()[0].film_id, 601);
+
+    // Отмена тестового марафона убирает его из активных тестовых, но не из предложки.
+    let test_marathon = db.get_marathon_by_message(1303).unwrap().unwrap();
+    db.add_marathon_reaction(test_id, 1, EMOJI_CANCEL).unwrap();
+    db.add_marathon_reaction(test_id, 2, EMOJI_CANCEL).unwrap();
+    assert_eq!(
+        apply_local_schedule(&db, &test_marathon, &settings, before_start).unwrap(),
+        ApplyOutcome::Cancelled
+    );
+    assert!(db.list_active_test_marathons(GUILD).unwrap().is_empty());
+    assert_eq!(db.get_active_marathon(GUILD).unwrap().unwrap().id, real_id);
+    assert_eq!(db.top_movies(GUILD).unwrap()[0].film_id, 601);
+    assert!(db.library(GUILD).unwrap().is_empty());
+}

@@ -241,7 +241,11 @@ async fn apply_schedule(
                     eprintln!("Реакции: не удалось удалить событие Discord: {err:?}");
                 }
             }
-            let text = "❌ Киномарафон отменён по голосам участников. Фильм остаётся в активной предложке и может быть выбран снова в следующую пятницу.";
+            let text = if marathon.is_test {
+                "🧪 ❌ Тестовый киномарафон отменён. Тестовое событие удалено, данные сервера не изменены."
+            } else {
+                "❌ Киномарафон отменён по голосам участников. Фильм остаётся в активной предложке и может быть выбран снова в следующую пятницу."
+            };
             publish_service_message(ctx, db, marathon, text, true).await;
         }
         ApplyOutcome::Updated { new_start, status } => {
@@ -263,10 +267,15 @@ async fn apply_schedule(
                 .movie_voice_channel_id
                 .map(|id| format!(" Голосовой канал: <#{id}>."))
                 .unwrap_or_default();
-            let text = if status == "rescheduled" {
-                format!("🗓 Киномарафон перенесён на {local_time}.{voice}")
+            let label = if marathon.is_test {
+                "🧪 Тестовый киномарафон"
             } else {
-                format!("🗓 Киномарафон остаётся в базовое время: {local_time}.{voice}")
+                "Киномарафон"
+            };
+            let text = if status == "rescheduled" {
+                format!("🗓 {label} перенесён на {local_time}.{voice}")
+            } else {
+                format!("🗓 {label} остаётся в базовое время: {local_time}.{voice}")
             };
             publish_service_message(ctx, db, marathon, &text, true).await;
         }

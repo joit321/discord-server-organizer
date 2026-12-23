@@ -128,6 +128,9 @@ ALTER TABLE marathons ADD COLUMN service_message_id INTEGER;
     r#"
 ALTER TABLE marathons ADD COLUMN manual_completed INTEGER NOT NULL DEFAULT 0;
 "#,
+    r#"
+ALTER TABLE marathons ADD COLUMN is_test INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub struct Db {
@@ -531,12 +534,22 @@ impl Db {
     // ---------- Киномарафоны ----------
 
     pub fn create_marathon(&self, marathon: &NewMarathon) -> DbResult<i64> {
+        self.insert_marathon(marathon, false)
+    }
+
+    /// Создаёт тестовый киномарафон: он участвует в обработке реакций,
+    /// но не блокирует планировщик и не попадает в архив.
+    pub fn create_test_marathon(&self, marathon: &NewMarathon) -> DbResult<i64> {
+        self.insert_marathon(marathon, true)
+    }
+
+    fn insert_marathon(&self, marathon: &NewMarathon, is_test: bool) -> DbResult<i64> {
         let conn = self.lock();
         conn.execute(
             "INSERT INTO marathons (
                 guild_id, film_id, announcement_channel_id, announcement_message_id,
-                scheduled_event_id, base_start_at, current_start_at, duration_minutes
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                scheduled_event_id, base_start_at, current_start_at, duration_minutes, is_test
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 marathon.guild_id as i64,
                 marathon.film_id as i64,
@@ -546,6 +559,7 @@ impl Db {
                 marathon.base_start_at,
                 marathon.current_start_at,
                 marathon.duration_minutes as i64,
+                i64::from(is_test),
             ],
         )?;
         Ok(conn.last_insert_rowid())
@@ -557,9 +571,10 @@ impl Db {
             "SELECT id, guild_id, film_id, announcement_channel_id,
                     announcement_message_id, scheduled_event_id,
                     base_start_at, current_start_at, duration_minutes, status,
-                    service_message_id
+                    service_message_id, is_test
              FROM marathons
              WHERE guild_id = ?1 AND status IN ('scheduled', 'rescheduled')
+               AND is_test = 0
              ORDER BY id DESC
              LIMIT 1",
             params![guild_id as i64],
@@ -574,7 +589,7 @@ impl Db {
             "SELECT id, guild_id, film_id, announcement_channel_id,
                     announcement_message_id, scheduled_event_id,
                     base_start_at, current_start_at, duration_minutes, status,
-                    service_message_id
+                    service_message_id, is_test
              FROM marathons
              WHERE announcement_message_id = ?1
                AND status IN ('scheduled', 'rescheduled')
@@ -592,12 +607,34 @@ impl Db {
             "SELECT id, guild_id, film_id, announcement_channel_id,
                     announcement_message_id, scheduled_event_id,
                     base_start_at, current_start_at, duration_minutes, status,
-                    service_message_id
+                    service_message_id, is_test
              FROM marathons
              WHERE status IN ('scheduled', 'rescheduled')
+               AND is_test = 0
              ORDER BY id ASC",
         )?;
         let rows = stmt.query_map([], row_to_marathon)?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
+    }
+
+    pub fn list_active_test_marathons(&self, guild_id: u64) -> DbResult<Vec<Marathon>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, guild_id, film_id, announcement_channel_id,
+                    announcement_message_id, scheduled_event_id,
+                    base_start_at, current_start_at, duration_minutes, status,
+                    service_message_id, is_test
+             FROM marathons
+             WHERE guild_id = ?1
+               AND status IN ('scheduled', 'rescheduled')
+               AND is_test = 1
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map(params![guild_id as i64], row_to_marathon)?;
         let mut result = Vec::new();
         for row in rows {
             result.push(row?);
@@ -622,7 +659,7 @@ impl Db {
                  completed_at = ?2,
                  updated_at = ?2,
                  manual_completed = ?3
-             WHERE id = ?1 AND status IN ('scheduled', 'rescheduled')",
+             WHERE id = ?1 AND status IN ('scheduled', 'rescheduled') AND is_test = 0",
             params![marathon_id, completed_at, i64::from(manual)],
         )?;
         if updated == 0 {
@@ -909,6 +946,7 @@ pub struct Marathon {
     pub duration_minutes: u32,
     pub status: String,
     pub service_message_id: Option<u64>,
+    pub is_test: bool,
 }
 
 pub struct CompletionResult {
@@ -1003,6 +1041,7 @@ fn row_to_marathon(row: &Row<'_>) -> rusqlite::Result<Marathon> {
         duration_minutes: row.get::<_, i64>(8)? as u32,
         status: row.get(9)?,
         service_message_id: opt_u64(row, 10)?,
+        is_test: row.get::<_, i64>(11)? != 0,
     })
 }
 
@@ -1032,7 +1071,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 3);
+            assert_eq!(version, 4);
         }
         // Повторный запуск миграций на той же БД не должен падать.
         let mut conn = db.lock();
@@ -1341,6 +1380,50 @@ mod tests {
         assert!(!repeat.archived);
         assert_eq!(db.library(GUILD_A).unwrap().len(), 1);
         assert_eq!(db.vote_counts(GUILD_B, 7).unwrap(), (0, 1));
+    }
+
+    #[test]
+    fn test_marathon_is_hidden_from_scheduler_and_not_archived() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_movie(&movie(8, "Тестовый фильм")).unwrap();
+        db.add_guild_movie(GUILD_A, 8).unwrap();
+        db.toggle_vote(GUILD_A, 8, 1, VoteType::Like).unwrap();
+
+        let id = db
+            .create_test_marathon(&NewMarathon {
+                guild_id: GUILD_A,
+                film_id: 8,
+                announcement_channel_id: Some(500),
+                announcement_message_id: Some(800),
+                scheduled_event_id: Some(900),
+                base_start_at: "2026-12-26T14:00:00Z".to_string(),
+                current_start_at: "2026-12-26T14:00:00Z".to_string(),
+                duration_minutes: 120,
+            })
+            .unwrap();
+
+        // Тестовый марафон доступен по сообщению, но не как активный марафон гильдии.
+        assert!(db.get_active_marathon(GUILD_A).unwrap().is_none());
+        assert!(db.list_active_marathons().unwrap().is_empty());
+        let by_message = db.get_marathon_by_message(800).unwrap().unwrap();
+        assert_eq!(by_message.id, id);
+        assert!(by_message.is_test);
+        assert_eq!(db.list_active_test_marathons(GUILD_A).unwrap().len(), 1);
+        assert!(db.list_active_test_marathons(GUILD_B).unwrap().is_empty());
+
+        // Завершение и архивирование тестового марафона запрещено.
+        let result = db
+            .complete_marathon_and_archive(id, GUILD_A, 8, "2026-12-26T16:00:00Z", false)
+            .unwrap();
+        assert!(!result.transitioned);
+        assert!(!result.archived);
+        assert!(db.library(GUILD_A).unwrap().is_empty());
+        assert_eq!(db.vote_counts(GUILD_A, 8).unwrap(), (0, 1));
+
+        // Отмена тестового марафона работает.
+        db.cancel_marathon(id).unwrap();
+        assert!(db.list_active_test_marathons(GUILD_A).unwrap().is_empty());
+        assert!(db.get_marathon_by_message(800).unwrap().is_none());
     }
 
     #[test]

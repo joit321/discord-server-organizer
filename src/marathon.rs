@@ -169,6 +169,35 @@ pub fn event_start_for_occurrence(
     Some(event_utc)
 }
 
+/// Ближайшее будущее время события по настройкам гильдии, но не раньше
+/// `now_utc + min_lead`. Используется для тестового анонса, чтобы у администратора
+/// было время проверить реакции до старта события.
+pub fn next_event_start(
+    settings: &GuildSettings,
+    now_utc: DateTime<Utc>,
+    min_lead: Duration,
+) -> Option<DateTime<Utc>> {
+    let tz: Tz = settings.timezone.parse().ok()?;
+    let event_time = parse_hhmm(&settings.event_time)?;
+    let target_weekday = settings.event_day.clamp(1, 7);
+    let now_local = now_utc.with_timezone(&tz);
+    let min_start = now_utc + min_lead;
+
+    for offset in 0..=21 {
+        let date = now_local.date_naive() + Duration::days(offset);
+        if date.weekday().number_from_monday() as u8 != target_weekday {
+            continue;
+        }
+        let Some(candidate) = local_to_utc(tz, date, event_time) else {
+            continue;
+        };
+        if candidate >= min_start {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
 fn weekend_saturday(base_date: NaiveDate) -> NaiveDate {
     let weekday = base_date.weekday().number_from_monday() as i64;
     if weekday == 7 {
@@ -479,5 +508,36 @@ mod tests {
             compute_desired_schedule(&settings, base, &counts),
             DesiredSchedule::Start(base)
         );
+    }
+
+    #[test]
+    fn next_event_start_skips_past_and_too_soon_occurrences() {
+        let settings = fill_settings(GuildSettings::defaults(1)); // событие сб 17:00 МСК
+        let lead = Duration::hours(2);
+
+        // Среда -> ближайшая суббота 17:00 МСК.
+        let wednesday = utc("2026-12-23T10:00:00Z");
+        assert_eq!(
+            format_utc(next_event_start(&settings, wednesday, lead).unwrap()),
+            "2026-12-26T14:00:00Z"
+        );
+
+        // Суббота 16:30 МСК: до старта меньше 2 часов -> следующая суббота.
+        let too_soon = utc("2026-12-26T13:30:00Z");
+        assert_eq!(
+            format_utc(next_event_start(&settings, too_soon, lead).unwrap()),
+            "2027-01-02T14:00:00Z"
+        );
+
+        // Суббота 14:30 МСК: до старта 2.5 часа -> текущая суббота подходит.
+        let enough_lead = utc("2026-12-26T11:30:00Z");
+        assert_eq!(
+            format_utc(next_event_start(&settings, enough_lead, lead).unwrap()),
+            "2026-12-26T14:00:00Z"
+        );
+
+        let mut broken = settings;
+        broken.timezone = "Invalid/Zone".to_string();
+        assert!(next_event_start(&broken, wednesday, lead).is_none());
     }
 }
