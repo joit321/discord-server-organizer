@@ -1,12 +1,9 @@
+use crate::db::{DbKey, GuildSettings};
 use serenity::all::{
     ActivityType, ChannelId, Context, CreateAllowedMentions, CreateMessage, GuildId, VoiceState,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex};
-
-// Количество людей в одном канале или игре для уведомления
-const CROWD_THRESHOLD: usize = 1;
-const GAME_PARTY_THRESHOLD: usize = 1;
 
 // Ключ антиспама — (GuildId, ChannelId), чтобы разные серверы не мешали друг другу
 static NOTIFIED_CROWD: LazyLock<Mutex<HashSet<(GuildId, ChannelId)>>> =
@@ -21,16 +18,11 @@ struct ChannelSnapshot {
     games_count: HashMap<String, usize>,
 }
 
-/// Берём ID текстового канала из .env (`VOICE_ANNOUNCE_CHANNEL_ID`).
-/// Если задан `test_guild_id`, работаем только для этого сервера.
-fn resolve_announce_channel(
-    event_guild: GuildId,
-    test_guild: Option<GuildId>,
-) -> Option<ChannelId> {
-    if let Some(allowed_guild) = test_guild {
-        if event_guild != allowed_guild {
-            return None;
-        }
+/// Берём ID текстового канала из настроек гильдии, а при отсутствии — из `.env`
+/// (`VOICE_ANNOUNCE_CHANNEL_ID`) для обратной совместимости.
+fn resolve_announce_channel(settings: &GuildSettings) -> Option<ChannelId> {
+    if let Some(id) = settings.voice_announce_channel_id {
+        return Some(ChannelId::new(id));
     }
 
     let raw = std::env::var("VOICE_ANNOUNCE_CHANNEL_ID").ok()?;
@@ -120,7 +112,12 @@ fn evaluate_alerts(
     guild_id: GuildId,
     channel_id: ChannelId,
     snapshot: &ChannelSnapshot,
+    crowd_threshold: usize,
+    game_threshold: usize,
 ) -> Vec<String> {
+    let crowd_threshold = crowd_threshold.max(1);
+    let game_threshold = game_threshold.max(1);
+
     let mut messages = Vec::new();
 
     // 1. Сбор людей в канале
@@ -128,7 +125,7 @@ fn evaluate_alerts(
         let mut notified_crowd = NOTIFIED_CROWD.lock().unwrap();
         let key = (guild_id, channel_id);
 
-        if snapshot.human_count >= CROWD_THRESHOLD {
+        if snapshot.human_count >= crowd_threshold {
             if notified_crowd.insert(key) {
                 messages.push(format!(
                     "@here В голосовом канале **{}** собралось уже **{}** чел. — присоединяйся!",
@@ -146,7 +143,7 @@ fn evaluate_alerts(
 
         for (game_name, count) in &snapshot.games_count {
             let key = (guild_id, channel_id, game_name.clone());
-            if *count >= GAME_PARTY_THRESHOLD {
+            if *count >= game_threshold {
                 if notified_games.insert(key) {
                     messages.push(format!(
                         "@here В канале **{}** уже **{}** чел. вместе играют в **{}**! Залетай в пати!",
@@ -163,33 +160,55 @@ fn evaluate_alerts(
             if *g_id != guild_id || *ch_id != channel_id {
                 return true;
             }
-            snapshot.games_count.get(game).copied().unwrap_or(0) >= GAME_PARTY_THRESHOLD
+            snapshot.games_count.get(game).copied().unwrap_or(0) >= game_threshold
         });
     }
 
     messages
 }
 
-pub async fn on_voice_update(
-    ctx: &Context,
-    old: &Option<VoiceState>,
-    new: &VoiceState,
-    test_guild_id: Option<GuildId>,
-) {
+async fn load_settings(ctx: &Context, guild_id: GuildId) -> GuildSettings {
+    let db = {
+        let data = ctx.data.read().await;
+        data.get::<DbKey>().cloned()
+    };
+
+    match db {
+        Some(db) => db
+            .get_or_create_settings(guild_id.get())
+            .unwrap_or_else(|err| {
+                eprintln!("Ошибка загрузки настроек гильдии для голосового радара: {err:?}");
+                GuildSettings::defaults(guild_id.get())
+            }),
+        None => GuildSettings::defaults(guild_id.get()),
+    }
+}
+
+pub async fn on_voice_update(ctx: &Context, old: &Option<VoiceState>, new: &VoiceState) {
     let Some(guild_id) = new.guild_id else {
         return;
     };
 
-    let Some(target_channel) = resolve_announce_channel(guild_id, test_guild_id) else {
+    let settings = load_settings(ctx, guild_id).await;
+    let Some(target_channel) = resolve_announce_channel(&settings) else {
         return;
     };
+
+    let crowd_threshold = settings.crowd_threshold as usize;
+    let game_threshold = settings.game_threshold as usize;
 
     for channel_id in collect_affected_channels(old, new) {
         let Some(snapshot) = read_channel_snapshot(ctx, guild_id, channel_id) else {
             continue;
         };
 
-        let messages = evaluate_alerts(guild_id, channel_id, &snapshot);
+        let messages = evaluate_alerts(
+            guild_id,
+            channel_id,
+            &snapshot,
+            crowd_threshold,
+            game_threshold,
+        );
 
         for text in messages {
             let msg = CreateMessage::new()
@@ -200,5 +219,84 @@ pub async fn on_voice_update(
                 eprintln!("Ошибка отправки голосового уведомления: {err:?}");
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn snapshot(human_count: usize, games: &[(&str, usize)]) -> ChannelSnapshot {
+        ChannelSnapshot {
+            name: "Тестовый войс".to_string(),
+            human_count,
+            games_count: games
+                .iter()
+                .map(|(name, count)| ((*name).to_string(), *count))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn crowd_alert_uses_threshold_and_resets_after_falling_below() {
+        let guild = GuildId::new(910_001);
+        let channel = ChannelId::new(1);
+
+        // Ниже порога — молчим.
+        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[]), 3, 2).is_empty());
+        // Достигли порога — одно уведомление.
+        let alerts = evaluate_alerts(guild, channel, &snapshot(3, &[]), 3, 2);
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].contains("**3**"));
+        // Повторно при том же составе — без спама.
+        assert!(evaluate_alerts(guild, channel, &snapshot(4, &[]), 3, 2).is_empty());
+        // Упали ниже порога — антиспам сбрасывается.
+        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[]), 3, 2).is_empty());
+        assert_eq!(
+            evaluate_alerts(guild, channel, &snapshot(3, &[]), 3, 2).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn game_alert_uses_threshold_and_is_independent_from_crowd() {
+        let guild = GuildId::new(910_002);
+        let channel = ChannelId::new(2);
+
+        // Людей меньше порога сбора, но игроков достаточно для игры.
+        let alerts = evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2);
+        assert_eq!(alerts.len(), 1);
+        assert!(alerts[0].contains("Dota 2"));
+
+        // Повтор не спамит.
+        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2).is_empty());
+
+        // Игроков мало — состояние сбрасывается.
+        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 1)]), 3, 2).is_empty());
+        assert_eq!(
+            evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2).len(),
+            1
+        );
+    }
+
+    #[test]
+    fn crowd_and_game_alerts_can_fire_together() {
+        let guild = GuildId::new(910_003);
+        let channel = ChannelId::new(3);
+
+        let alerts = evaluate_alerts(guild, channel, &snapshot(3, &[("Minecraft", 3)]), 3, 2);
+        assert_eq!(alerts.len(), 2);
+    }
+
+    #[test]
+    fn changed_threshold_affects_next_evaluation() {
+        let guild = GuildId::new(910_004);
+        let channel = ChannelId::new(4);
+
+        assert!(evaluate_alerts(guild, channel, &snapshot(4, &[]), 5, 2).is_empty());
+        assert_eq!(
+            evaluate_alerts(guild, channel, &snapshot(4, &[]), 4, 2).len(),
+            1
+        );
     }
 }

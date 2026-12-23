@@ -1,5 +1,6 @@
 mod commands;
 mod db;
+mod test_mode;
 
 use serenity::all::Message;
 use serenity::async_trait;
@@ -37,11 +38,28 @@ impl EventHandler for Handler {
         old: Option<serenity::all::VoiceState>,
         new: serenity::all::VoiceState,
     ) {
-        commands::voice_radar::on_voice_update(&ctx, &old, &new, self.test_guild_id).await;
+        let Some(guild_id) = new.guild_id else {
+            return;
+        };
+        if !test_mode::is_allowed(self.test_guild_id, guild_id) {
+            return;
+        }
+        commands::voice_radar::on_voice_update(&ctx, &old, &new).await;
     }
 
     // Взаимодействия: команды и кнопки
     async fn interaction_create(&self, ctx: Context, interaction: Interaction) {
+        let interaction_guild = match &interaction {
+            Interaction::Command(command) => command.guild_id,
+            Interaction::Component(component) => component.guild_id,
+            _ => None,
+        };
+        if let Some(guild_id) = interaction_guild {
+            if !test_mode::is_allowed(self.test_guild_id, guild_id) {
+                return;
+            }
+        }
+
         match interaction {
             Interaction::Command(command) => match command.data.name.as_str() {
                 "coin" => commands::coin::run(&ctx, &command).await,
@@ -49,6 +67,7 @@ impl EventHandler for Handler {
                 "movie" => commands::movie::run(&ctx, &command).await,
                 "topmovie" => commands::topmovie::run(&ctx, &command).await,
                 "8ball" => commands::eight_ball::run(&ctx, &command).await,
+                "settings" => commands::settings::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
             Interaction::Component(component) => {
@@ -72,10 +91,15 @@ impl EventHandler for Handler {
             commands::movie::register(),
             commands::eight_ball::register(),
             commands::topmovie::register(),
+            commands::settings::register(),
         ];
 
         if let Some(guild) = self.test_guild_id {
             println!("Запущен TEST режим! Регистрируем команды для сервера {guild}...");
+            // Очищаем глобальные команды, чтобы тестовый режим не работал на других серверах.
+            if let Err(err) = Command::set_global_commands(&ctx.http, vec![]).await {
+                eprintln!("Ошибка очистки глобальных команд: {err:?}");
+            }
             if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
                 eprintln!("Ошибка регистрации команд для гильдии: {err:?}");
             } else {
