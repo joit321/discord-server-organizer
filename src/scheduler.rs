@@ -1,0 +1,441 @@
+use crate::db::{Db, GuildSettings, MovieMetadata, MovieWithVotes, NewMarathon};
+use crate::marathon::{
+    ALL_REACTION_EMOJIS, event_start_for_occurrence, format_local_datetime, format_utc,
+    latest_announcement_occurrence,
+};
+use chrono::{DateTime, Duration, Utc};
+use chrono_tz::Tz;
+use serenity::all::{
+    ChannelId, CreateAllowedMentions, CreateEmbed, CreateMessage, CreateScheduledEvent, GuildId,
+    Http, Message, ReactionType, RoleId, ScheduledEventType, Timestamp,
+};
+use std::collections::HashSet;
+use std::sync::{Arc, LazyLock, Mutex};
+
+const TASK_ANNOUNCEMENT: &str = "announcement";
+const TICK_SECONDS: u64 = 30;
+
+static WARNED: LazyLock<Mutex<HashSet<(u64, String)>>> =
+    LazyLock::new(|| Mutex::new(HashSet::new()));
+
+/// Запускает фоновый планировщик: тик раз в 30 секунд.
+pub fn spawn(http: Arc<Http>, db: Arc<Db>, test_guild_id: Option<GuildId>) {
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(TICK_SECONDS));
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            interval.tick().await;
+            run_once(&http, &db, test_guild_id, Utc::now()).await;
+        }
+    });
+}
+
+fn warn_once(guild_id: u64, key: &str, message: &str) {
+    let mut warned = WARNED.lock().unwrap_or_else(|err| err.into_inner());
+    if warned.insert((guild_id, key.to_string())) {
+        eprintln!("{message}");
+    }
+}
+
+fn truncate_chars(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        let mut result: String = text.chars().take(max_chars).collect();
+        result.push('…');
+        result
+    }
+}
+
+fn local_date_key(settings: &GuildSettings, occurrence: DateTime<Utc>) -> String {
+    let tz = settings.timezone.parse::<Tz>().unwrap_or(Tz::UTC);
+    occurrence.with_timezone(&tz).format("%Y-%m-%d").to_string()
+}
+
+pub async fn run_once(
+    http: &Http,
+    db: &Db,
+    test_guild_id: Option<GuildId>,
+    now_utc: DateTime<Utc>,
+) {
+    let settings_list = match db.list_settings() {
+        Ok(list) => list,
+        Err(err) => {
+            eprintln!("Планировщик: ошибка чтения настроек: {err:?}");
+            return;
+        }
+    };
+
+    for settings in settings_list {
+        let guild_id = GuildId::new(settings.guild_id);
+        if !crate::test_mode::is_allowed(test_guild_id, guild_id) {
+            continue;
+        }
+        process_guild(http, db, &settings, now_utc).await;
+    }
+}
+
+async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: DateTime<Utc>) {
+    let Some(occurrence) = latest_announcement_occurrence(settings, now_utc) else {
+        return;
+    };
+
+    let deadline = event_start_for_occurrence(settings, occurrence)
+        .filter(|event_start| *event_start > occurrence)
+        .unwrap_or_else(|| occurrence + Duration::days(1));
+    if now_utc >= deadline {
+        return;
+    }
+
+    let run_key = local_date_key(settings, occurrence);
+    match db.has_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key) {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!("Планировщик: ошибка проверки запуска: {err:?}");
+            return;
+        }
+    }
+
+    match db.get_active_marathon(settings.guild_id) {
+        Ok(Some(_)) => return,
+        Ok(None) => {}
+        Err(err) => {
+            eprintln!("Планировщик: ошибка проверки активного киномарафона: {err:?}");
+            return;
+        }
+    }
+
+    let Some(channel_id) = settings.movie_announce_channel_id else {
+        warn_once(
+            settings.guild_id,
+            &format!("channels:{run_key}"),
+            &format!(
+                "Планировщик: у гильдии {} не настроен канал анонсов кино (/settings movie-channel)",
+                settings.guild_id
+            ),
+        );
+        return;
+    };
+    let channel_id = ChannelId::new(channel_id);
+
+    let top_movies = match db.top_movies(settings.guild_id) {
+        Ok(top) => top,
+        Err(err) => {
+            eprintln!("Планировщик: ошибка чтения топа фильмов: {err:?}");
+            return;
+        }
+    };
+
+    let Some(top_movie) = top_movies.first() else {
+        send_empty_announcement(http, db, settings, channel_id, &run_key).await;
+        return;
+    };
+
+    let Some(voice_channel_id) = settings.movie_voice_channel_id else {
+        warn_once(
+            settings.guild_id,
+            &format!("voice:{run_key}"),
+            &format!(
+                "Планировщик: у гильдии {} не настроен голосовой канал кино (/settings movie-voice-channel)",
+                settings.guild_id
+            ),
+        );
+        return;
+    };
+
+    let movie = match db.get_movie(top_movie.film_id) {
+        Ok(Some(movie)) => movie,
+        Ok(None) => {
+            eprintln!(
+                "Планировщик: фильм {} отсутствует в справочнике",
+                top_movie.film_id
+            );
+            return;
+        }
+        Err(err) => {
+            eprintln!("Планировщик: ошибка чтения фильма: {err:?}");
+            return;
+        }
+    };
+
+    let Some(event_start) = event_start_for_occurrence(settings, occurrence) else {
+        eprintln!(
+            "Планировщик: не удалось вычислить время события для гильдии {}",
+            settings.guild_id
+        );
+        return;
+    };
+
+    let embed = build_announcement_embed(&movie, top_movie, settings, event_start);
+    let allowed = build_allowed_mentions(settings);
+    let message = CreateMessage::new()
+        .content(build_announcement_content(settings))
+        .embed(embed)
+        .allowed_mentions(allowed);
+
+    let sent = match channel_id.send_message(http, message).await {
+        Ok(message) => message,
+        Err(err) => {
+            eprintln!(
+                "Планировщик: не удалось отправить анонс в гильдии {}: {err:?}",
+                settings.guild_id
+            );
+            return;
+        }
+    };
+
+    add_reactions(http, &sent).await;
+
+    let event_id = match create_discord_event(
+        http,
+        settings,
+        &movie,
+        event_start,
+        ChannelId::new(voice_channel_id),
+    )
+    .await
+    {
+        Ok(id) => Some(id),
+        Err(err) => {
+            eprintln!(
+                "Планировщик: не удалось создать событие Discord в гильдии {}: {err:?}",
+                settings.guild_id
+            );
+            None
+        }
+    };
+
+    let marathon = NewMarathon {
+        guild_id: settings.guild_id,
+        film_id: movie.film_id,
+        announcement_channel_id: Some(channel_id.get()),
+        announcement_message_id: Some(sent.id.get()),
+        scheduled_event_id: event_id,
+        base_start_at: format_utc(event_start),
+        current_start_at: format_utc(event_start),
+        duration_minutes: settings.event_duration_minutes,
+    };
+
+    let result = if let Err(err) = db.create_marathon(&marathon) {
+        eprintln!("Планировщик: ошибка сохранения киномарафона: {err:?}");
+        "announcement_db_error"
+    } else if event_id.is_some() {
+        "announced"
+    } else {
+        "announced_without_event"
+    };
+
+    if let Err(err) =
+        db.record_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key, result)
+    {
+        eprintln!("Планировщик: ошибка записи запуска: {err:?}");
+    }
+}
+
+async fn send_empty_announcement(
+    http: &Http,
+    db: &Db,
+    settings: &GuildSettings,
+    channel_id: ChannelId,
+    run_key: &str,
+) {
+    let embed = CreateEmbed::new()
+        .title("🎬 Киномарафон")
+        .description(
+            "В активной предложке пока нет фильмов, поэтому на этой неделе киномарафон не запланирован.\n\nДобавьте фильм командой `/movie` — он появится в рейтинге `/topmovie` и сможет попасть в следующий анонс.",
+        )
+        .color(0x95A5A6);
+
+    let message = CreateMessage::new()
+        .embed(embed)
+        .allowed_mentions(CreateAllowedMentions::new());
+    match channel_id.send_message(http, message).await {
+        Ok(_) => {
+            if let Err(err) =
+                db.record_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key, "empty")
+            {
+                eprintln!("Планировщик: ошибка записи запуска: {err:?}");
+            }
+        }
+        Err(err) => {
+            eprintln!(
+                "Планировщик: не удалось отправить заглушку в гильдии {}: {err:?}",
+                settings.guild_id
+            );
+        }
+    }
+}
+
+fn build_announcement_content(settings: &GuildSettings) -> String {
+    let mut parts = Vec::new();
+    if settings.ping_everyone {
+        parts.push("@here".to_string());
+    }
+    if let Some(role_id) = settings.ping_role_id {
+        parts.push(format!("<@&{role_id}>"));
+    }
+    if parts.is_empty() {
+        "🎬 Киномарафон недели!".to_string()
+    } else {
+        format!("{} 🎬 Киномарафон недели!", parts.join(" "))
+    }
+}
+
+fn build_allowed_mentions(settings: &GuildSettings) -> CreateAllowedMentions {
+    let mut allowed = CreateAllowedMentions::new().everyone(settings.ping_everyone);
+    if let Some(role_id) = settings.ping_role_id {
+        allowed = allowed.roles(vec![RoleId::new(role_id)]);
+    }
+    allowed
+}
+
+fn build_announcement_embed(
+    movie: &MovieMetadata,
+    top: &MovieWithVotes,
+    settings: &GuildSettings,
+    start_utc: DateTime<Utc>,
+) -> CreateEmbed {
+    let year = movie.year.as_deref().unwrap_or("—");
+    let title = format!("🎬 Киномарафон: {} ({})", movie.title, year);
+
+    let mut description = movie
+        .description
+        .clone()
+        .filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| "Описание отсутствует.".to_string());
+    description = truncate_chars(&description, 300);
+
+    let rating = match movie.rating.as_deref() {
+        Some(value) if value != "null" && !value.is_empty() => match movie.rating_vote_count {
+            Some(votes) => format!("⭐ {value} ({votes} оценок)"),
+            None => format!("⭐ {value}"),
+        },
+        _ => "Нет оценки".to_string(),
+    };
+
+    let voice_channel = settings
+        .movie_voice_channel_id
+        .map(|id| format!("<#{id}>"))
+        .unwrap_or_else(|| "не настроен".to_string());
+
+    let schedule = format!(
+        "{}\n<t:{}:F>",
+        format_local_datetime(settings, start_utc),
+        start_utc.timestamp()
+    );
+
+    let duration = movie.duration.as_deref().unwrap_or("—");
+    let countries = movie.countries.as_deref().unwrap_or("—");
+    let genres = movie.genres.as_deref().unwrap_or("—");
+
+    let mut embed = CreateEmbed::new()
+        .title(truncate_chars(&title, 256))
+        .url(format!("https://kinopoisk.ru/film/{}", movie.film_id))
+        .description(description)
+        .color(0xFFB347)
+        .field("Когда", schedule, false)
+        .field("Голосовой канал", voice_channel, true)
+        .field(
+            "Голоса",
+            format!("❤ {} • 👁 {}", top.likes, top.watched),
+            true,
+        )
+        .field("Кинопоиск", rating, true)
+        .field("Длительность", duration, true)
+        .field("Страна", countries, true)
+        .field("Жанры", genres, false)
+        .field(
+            "Голосование",
+            format!(
+                "❌ — отменить, 1️⃣ — суббота, 2️⃣ — воскресенье, ⬅️/➡️ — сдвинуть на час. Порог: {} одинаковых реакций.",
+                settings.reaction_threshold
+            ),
+            false,
+        );
+
+    if let Some(poster_url) = movie
+        .poster_url
+        .as_deref()
+        .map(|url| url.replace("http://", "https://"))
+    {
+        embed = embed.thumbnail(poster_url);
+    }
+
+    embed
+}
+
+async fn add_reactions(http: &Http, message: &Message) {
+    for emoji in ALL_REACTION_EMOJIS {
+        if let Err(err) = message
+            .react(http, ReactionType::Unicode(emoji.to_string()))
+            .await
+        {
+            eprintln!(
+                "Планировщик: не удалось добавить реакцию {emoji} под сообщением {}: {err:?}",
+                message.id
+            );
+        }
+    }
+}
+
+async fn create_discord_event(
+    http: &Http,
+    settings: &GuildSettings,
+    movie: &MovieMetadata,
+    start_utc: DateTime<Utc>,
+    voice_channel_id: ChannelId,
+) -> serenity::Result<u64> {
+    let end_utc = start_utc + Duration::minutes(settings.event_duration_minutes as i64);
+    let name = truncate_chars(&format!("Киномарафон: {}", movie.title), 100);
+    let description = truncate_chars(
+        &format!("Совместный просмотр фильма «{}»", movie.title),
+        1000,
+    );
+
+    let builder =
+        CreateScheduledEvent::new(ScheduledEventType::Voice, name, Timestamp::from(start_utc))
+            .channel_id(voice_channel_id)
+            .end_time(Timestamp::from(end_utc))
+            .description(description);
+
+    let event = GuildId::new(settings.guild_id)
+        .create_scheduled_event(http, builder)
+        .await?;
+    Ok(event.id.get())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncates_long_text() {
+        assert_eq!(truncate_chars("абв", 5), "абв");
+        assert_eq!(truncate_chars("абвгд", 3), "абв…");
+    }
+
+    #[test]
+    fn ping_content_respects_settings() {
+        let mut settings = GuildSettings::defaults(1);
+        assert_eq!(
+            build_announcement_content(&settings),
+            "@here 🎬 Киномарафон недели!"
+        );
+        settings.ping_everyone = false;
+        assert_eq!(
+            build_announcement_content(&settings),
+            "🎬 Киномарафон недели!"
+        );
+        settings.ping_role_id = Some(42);
+        assert_eq!(
+            build_announcement_content(&settings),
+            "<@&42> 🎬 Киномарафон недели!"
+        );
+        settings.ping_everyone = true;
+        assert_eq!(
+            build_announcement_content(&settings),
+            "@here <@&42> 🎬 Киномарафон недели!"
+        );
+    }
+}

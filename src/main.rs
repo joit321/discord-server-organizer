@@ -1,8 +1,11 @@
 mod commands;
 mod db;
+mod marathon;
+mod reactions;
+mod scheduler;
 mod test_mode;
 
-use serenity::all::Message;
+use serenity::all::{Message, Reaction};
 use serenity::async_trait;
 use serenity::model::application::{Command, Interaction};
 use serenity::model::gateway::Ready;
@@ -45,6 +48,27 @@ impl EventHandler for Handler {
             return;
         }
         commands::voice_radar::on_voice_update(&ctx, &old, &new).await;
+    }
+
+    // Реакции под анонсом киномарафона
+    async fn reaction_add(&self, ctx: Context, add_reaction: Reaction) {
+        let Some(guild_id) = add_reaction.guild_id else {
+            return;
+        };
+        if !test_mode::is_allowed(self.test_guild_id, guild_id) {
+            return;
+        }
+        reactions::on_reaction_add(&ctx, &add_reaction).await;
+    }
+
+    async fn reaction_remove(&self, ctx: Context, removed_reaction: Reaction) {
+        let Some(guild_id) = removed_reaction.guild_id else {
+            return;
+        };
+        if !test_mode::is_allowed(self.test_guild_id, guild_id) {
+            return;
+        }
+        reactions::on_reaction_remove(&ctx, &removed_reaction).await;
     }
 
     // Взаимодействия: команды и кнопки
@@ -136,7 +160,8 @@ async fn main() {
         | GatewayIntents::MESSAGE_CONTENT
         | GatewayIntents::GUILDS
         | GatewayIntents::GUILD_VOICE_STATES
-        | GatewayIntents::GUILD_PRESENCES;
+        | GatewayIntents::GUILD_PRESENCES
+        | GatewayIntents::GUILD_MESSAGE_REACTIONS;
 
     let test_guild_id: Option<GuildId> = match std::env::var("GUILD_ID") {
         Ok(val) => {
@@ -159,7 +184,9 @@ async fn main() {
         .await
         .expect("Ошибка в создании клиента");
 
-    client.data.write().await.insert::<db::DbKey>(Arc::new(db));
+    let db = Arc::new(db);
+    client.data.write().await.insert::<db::DbKey>(db.clone());
+    scheduler::spawn(client.http.clone(), db, test_guild_id);
 
     if let Err(why) = client.start().await {
         println!("Ошибка в старте клиента: {why:?}");

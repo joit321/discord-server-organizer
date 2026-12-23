@@ -12,14 +12,15 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 - **`/movie`** — searches movies via Kinopoisk API Unofficial and shows a rich card with poster, rating, genres, and description. Buttons below the card: “Want to watch” and “Like”.
 - **`/topmovie`** — server movie ranking by likes (then by “want to watch”) with pagination.
 - **`/settings`** — per-server settings (available to members with Manage Server or Administrator permission).
+- **Weekly movie marathon** — at the configured time (Friday 18:00 by default) the bot posts an announcement of the server's top-1 movie, creates a Discord scheduled event in the voice channel, and adds control reactions. If the suggestion list is empty, it posts a placeholder message.
+- **Reaction controls** — ❌ cancels the marathon, 1️⃣/2️⃣ choose Saturday/Sunday, ⬅️/➡️ shift the time by one hour; the reaction threshold is configurable via `/settings`.
 - **Basic commands** — `/hello`, `/coin`, `/8ball`, and the text command `!ping`.
 - **Multi-guild support** — movie data, votes, and settings are isolated per server; all data is stored in SQLite and survives restarts.
 - **Test mode** — when `GUILD_ID` is set, the bot works only on that server.
 
 ### Planned
 
-- Weekly movie marathon: Friday announcement of the top-1 movie, Discord scheduled event, cancel/reschedule reactions.
-- Automatic move of watched movies to the server movie library and the `/library` command.
+- Automatic marathon completion after the event ends, moving the movie to the server library, manual completion by admins, and the `/library` command.
 
 ---
 
@@ -51,6 +52,27 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 | `timezone <value>` | IANA timezone (default `Europe/Moscow`) |
 | `duration <minutes>` | Event duration in minutes (default `120`) |
 | `ping [everyone] [role] [remove-role]` | Who to ping in announcements (default `@here`) |
+
+### Movie marathon and reactions
+
+Once a week, on the day and time configured in settings (`announce-schedule`), the bot picks the top-1 movie from the active suggestions and posts an announcement in `movie-channel`:
+
+- pings `@here` and/or the configured role (`ping`);
+- shows the movie card, viewing time in the server timezone, and the `movie-voice-channel` voice channel;
+- creates a Discord scheduled event at the base time (`event-schedule`);
+- adds `❌`, `1️⃣`, `2️⃣`, `⬅️`, `➡️` reactions.
+
+Reactions under the announcement work as follows (unique users are counted, bots are ignored, changes are not applied after the event starts):
+
+| Reaction | Action |
+|---|---|
+| `❌` | cancel the marathon (the Discord event is deleted, the movie stays in suggestions) |
+| `1️⃣` | hold it on Saturday |
+| `2️⃣` | hold it on Sunday |
+| `⬅️` | move the time 1 hour earlier |
+| `➡️` | move the time 1 hour later |
+
+An action triggers when it reaches the `reaction-threshold` (default `3`). Priorities: `❌` > day (`1️⃣`/`2️⃣`) > hour (`⬅️`/`➡️`); on a tie, `1️⃣` beats `2️⃣`. The day choice and hour shift can be combined; the shift never moves the event outside the selected day. The bot reports the new time or cancellation via a service message in the announcement channel. Announcement, event, and reaction state is stored in SQLite and survives restarts.
 
 ---
 
@@ -94,8 +116,12 @@ Never commit secrets or the `.env` file to the repository.
    - **Presence Intent** — for tracking shared games in voice channels.
 3. Invite the bot to your server with the following permissions:
    - View Channels, Send Messages, Embed Links, Read Message History;
+   - Add Reactions — for adding reactions under the marathon announcement;
+   - Create Events / Manage Events — for creating and updating Discord scheduled events;
    - Mention Everyone — for `@here` pings in alerts and announcements (if a channel forbids `@here`, the bot will not be able to mention everyone);
    - Use Application Commands (slash commands).
+
+The bot also listens to reaction events (the `GUILD_MESSAGE_REACTIONS` intent; it is not privileged and is enabled in code).
 
 ---
 
@@ -122,6 +148,9 @@ cargo test
 src/
 ├── main.rs                  # bot startup, event handlers, command registration
 ├── test_mode.rs             # test mode check based on GUILD_ID
+├── marathon.rs              # marathon schedule calculation and reaction priorities
+├── scheduler.rs             # background scheduler for announcements and Discord events
+├── reactions.rs             # reaction handling ❌/1️⃣/2️⃣/⬅️/➡️
 ├── db/mod.rs                # SQLite: migrations, models, repositories
 └── commands/
     ├── coin.rs              # /coin
@@ -144,7 +173,10 @@ All user data is stored in SQLite:
 - `guild_movies` — active movie suggestions per server;
 - `movie_votes` — likes and “want to watch” votes;
 - `movie_library` — archive of watched movies (future use);
-- `marathons`, `marathon_reactions` — movie marathons and reactions (future use).
+- `movie_library` — archive of watched movies (future use);
+- `marathons` — movie marathons (announcement, Discord event, base/current time, status);
+- `marathon_reactions` — user reactions under announcements;
+- `scheduler_runs` — idempotency of scheduler runs (prevents duplicate announcements).
 
 Schema versioning uses the `schema_migrations` table.
 

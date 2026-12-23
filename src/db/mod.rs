@@ -14,7 +14,8 @@ impl TypeMapKey for DbKey {
     type Value = Arc<Db>;
 }
 
-const MIGRATIONS: &[&str] = &[r#"
+const MIGRATIONS: &[&str] = &[
+    r#"
 CREATE TABLE guild_settings (
     guild_id                    INTEGER PRIMARY KEY,
     voice_announce_channel_id   INTEGER,
@@ -111,7 +112,20 @@ CREATE INDEX idx_movie_votes_guild_film ON movie_votes (guild_id, film_id);
 CREATE INDEX idx_movie_library_guild ON movie_library (guild_id);
 CREATE INDEX idx_marathons_guild_status ON marathons (guild_id, status);
 CREATE INDEX idx_marathons_message ON marathons (announcement_message_id);
-"#];
+"#,
+    r#"
+CREATE TABLE scheduler_runs (
+    guild_id    INTEGER NOT NULL,
+    task        TEXT    NOT NULL,
+    run_key     TEXT    NOT NULL,
+    result      TEXT,
+    created_at  TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
+    PRIMARY KEY (guild_id, task, run_key)
+);
+
+ALTER TABLE marathons ADD COLUMN service_message_id INTEGER;
+"#,
+];
 
 pub struct Db {
     conn: Mutex<Connection>,
@@ -246,6 +260,35 @@ impl Db {
         Ok(())
     }
 
+    pub fn list_settings(&self) -> DbResult<Vec<GuildSettings>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT guild_id,
+                    voice_announce_channel_id,
+                    movie_announce_channel_id,
+                    movie_voice_channel_id,
+                    crowd_threshold,
+                    game_threshold,
+                    reaction_threshold,
+                    announce_day,
+                    announce_time,
+                    event_day,
+                    event_time,
+                    timezone,
+                    event_duration_minutes,
+                    ping_everyone,
+                    ping_role_id
+             FROM guild_settings
+             ORDER BY guild_id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_settings)?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
+    }
+
     // ---------- Фильмы и глобальный справочник ----------
 
     pub fn upsert_movie(&self, movie: &MovieMetadata) -> DbResult<()> {
@@ -293,6 +336,33 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(exists != 0)
+    }
+
+    pub fn get_movie(&self, film_id: u64) -> DbResult<Option<MovieMetadata>> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT film_id, title, original_title, year, description, rating,
+                    rating_vote_count, duration, countries, genres, poster_url
+             FROM movies
+             WHERE film_id = ?1",
+            params![film_id as i64],
+            |row| {
+                Ok(MovieMetadata {
+                    film_id: row.get::<_, i64>(0)? as u64,
+                    title: row.get(1)?,
+                    original_title: row.get(2)?,
+                    year: row.get(3)?,
+                    description: row.get(4)?,
+                    rating: row.get(5)?,
+                    rating_vote_count: row.get::<_, Option<i64>>(6)?.map(|v| v as u64),
+                    duration: row.get(7)?,
+                    countries: row.get(8)?,
+                    genres: row.get(9)?,
+                    poster_url: row.get(10)?,
+                })
+            },
+        )
+        .optional()
     }
 
     pub fn add_guild_movie(&self, guild_id: u64, film_id: u64) -> DbResult<()> {
@@ -524,7 +594,8 @@ impl Db {
         conn.query_row(
             "SELECT id, guild_id, film_id, announcement_channel_id,
                     announcement_message_id, scheduled_event_id,
-                    base_start_at, current_start_at, duration_minutes, status
+                    base_start_at, current_start_at, duration_minutes, status,
+                    service_message_id
              FROM marathons
              WHERE guild_id = ?1 AND status IN ('scheduled', 'rescheduled')
              ORDER BY id DESC
@@ -533,6 +604,69 @@ impl Db {
             row_to_marathon,
         )
         .optional()
+    }
+
+    pub fn get_marathon_by_message(&self, message_id: u64) -> DbResult<Option<Marathon>> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT id, guild_id, film_id, announcement_channel_id,
+                    announcement_message_id, scheduled_event_id,
+                    base_start_at, current_start_at, duration_minutes, status,
+                    service_message_id
+             FROM marathons
+             WHERE announcement_message_id = ?1
+               AND status IN ('scheduled', 'rescheduled')
+             ORDER BY id DESC
+             LIMIT 1",
+            params![message_id as i64],
+            row_to_marathon,
+        )
+        .optional()
+    }
+
+    pub fn update_marathon_service_message(
+        &self,
+        marathon_id: i64,
+        message_id: Option<u64>,
+    ) -> DbResult<()> {
+        let conn = self.lock();
+        conn.execute(
+            "UPDATE marathons
+             SET service_message_id = ?2,
+                 updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+             WHERE id = ?1",
+            params![marathon_id, message_id.map(|v| v as i64)],
+        )?;
+        Ok(())
+    }
+
+    pub fn has_scheduler_run(&self, guild_id: u64, task: &str, run_key: &str) -> DbResult<bool> {
+        let conn = self.lock();
+        let exists: i64 = conn.query_row(
+            "SELECT EXISTS(
+                SELECT 1 FROM scheduler_runs
+                WHERE guild_id = ?1 AND task = ?2 AND run_key = ?3
+             )",
+            params![guild_id as i64, task, run_key],
+            |row| row.get(0),
+        )?;
+        Ok(exists != 0)
+    }
+
+    pub fn record_scheduler_run(
+        &self,
+        guild_id: u64,
+        task: &str,
+        run_key: &str,
+        result: &str,
+    ) -> DbResult<bool> {
+        let conn = self.lock();
+        let changed = conn.execute(
+            "INSERT OR IGNORE INTO scheduler_runs (guild_id, task, run_key, result)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![guild_id as i64, task, run_key, result],
+        )?;
+        Ok(changed > 0)
     }
 
     pub fn update_marathon_start(
@@ -619,6 +753,26 @@ impl Db {
             |row| row.get(0),
         )?;
         Ok(count as u32)
+    }
+
+    /// Момент, когда количество одинаковых реакций достигло порога (для приоритета 1️⃣/2️⃣).
+    pub fn marathon_reaction_reached_at(
+        &self,
+        marathon_id: i64,
+        emoji: &str,
+        threshold: u32,
+    ) -> DbResult<Option<String>> {
+        let offset = threshold.max(1).saturating_sub(1) as i64;
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT created_at FROM marathon_reactions
+             WHERE marathon_id = ?1 AND emoji = ?2
+             ORDER BY created_at ASC, rowid ASC
+             LIMIT 1 OFFSET ?3",
+            params![marathon_id, emoji, offset],
+            |row| row.get(0),
+        )
+        .optional()
     }
 }
 
@@ -739,6 +893,7 @@ pub struct Marathon {
     pub current_start_at: String,
     pub duration_minutes: u32,
     pub status: String,
+    pub service_message_id: Option<u64>,
 }
 
 fn opt_u64(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<u64>> {
@@ -777,6 +932,7 @@ fn row_to_marathon(row: &Row<'_>) -> rusqlite::Result<Marathon> {
         current_start_at: row.get(7)?,
         duration_minutes: row.get::<_, i64>(8)? as u32,
         status: row.get(9)?,
+        service_message_id: opt_u64(row, 10)?,
     })
 }
 
@@ -806,7 +962,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 1);
+            assert_eq!(version, 2);
         }
         // Повторный запуск миграций на той же БД не должен падать.
         let mut conn = db.lock();
@@ -997,5 +1153,92 @@ mod tests {
 
         db.cancel_marathon(id).unwrap();
         assert!(db.get_active_marathon(GUILD_A).unwrap().is_none());
+    }
+
+    #[test]
+    fn scheduler_runs_are_idempotent_and_marathons_find_by_message() {
+        let db = Db::open_in_memory().unwrap();
+        let movie = movie(5, "Фильм");
+        db.upsert_movie(&movie).unwrap();
+        db.add_guild_movie(GUILD_A, 5).unwrap();
+        assert_eq!(db.get_movie(5).unwrap(), Some(movie));
+
+        let id = db
+            .create_marathon(&NewMarathon {
+                guild_id: GUILD_A,
+                film_id: 5,
+                announcement_channel_id: Some(400),
+                announcement_message_id: Some(401),
+                scheduled_event_id: Some(402),
+                base_start_at: "2026-12-26T14:00:00Z".to_string(),
+                current_start_at: "2026-12-26T14:00:00Z".to_string(),
+                duration_minutes: 120,
+            })
+            .unwrap();
+        let by_message = db.get_marathon_by_message(401).unwrap().unwrap();
+        assert_eq!(by_message.id, id);
+        assert!(db.get_marathon_by_message(999).unwrap().is_none());
+
+        db.update_marathon_service_message(id, Some(777)).unwrap();
+        assert_eq!(
+            db.get_active_marathon(GUILD_A)
+                .unwrap()
+                .unwrap()
+                .service_message_id,
+            Some(777)
+        );
+
+        assert!(
+            !db.has_scheduler_run(GUILD_A, "announcement", "2026-12-25")
+                .unwrap()
+        );
+        assert!(
+            db.record_scheduler_run(GUILD_A, "announcement", "2026-12-25", "announced")
+                .unwrap()
+        );
+        assert!(
+            !db.record_scheduler_run(GUILD_A, "announcement", "2026-12-25", "duplicate")
+                .unwrap()
+        );
+        assert!(
+            db.has_scheduler_run(GUILD_A, "announcement", "2026-12-25")
+                .unwrap()
+        );
+        assert!(
+            !db.has_scheduler_run(GUILD_B, "announcement", "2026-12-25")
+                .unwrap()
+        );
+    }
+
+    #[test]
+    fn reaction_reached_at_tracks_threshold_time() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_movie(&movie(6, "Фильм")).unwrap();
+        let id = db
+            .create_marathon(&NewMarathon {
+                guild_id: GUILD_A,
+                film_id: 6,
+                announcement_channel_id: Some(400),
+                announcement_message_id: Some(401),
+                scheduled_event_id: None,
+                base_start_at: "2026-12-26T14:00:00Z".to_string(),
+                current_start_at: "2026-12-26T14:00:00Z".to_string(),
+                duration_minutes: 120,
+            })
+            .unwrap();
+        assert!(
+            db.marathon_reaction_reached_at(id, "1️⃣", 2)
+                .unwrap()
+                .is_none()
+        );
+        db.add_marathon_reaction(id, 10, "1️⃣").unwrap();
+        assert!(
+            db.marathon_reaction_reached_at(id, "1️⃣", 2)
+                .unwrap()
+                .is_none()
+        );
+        db.add_marathon_reaction(id, 11, "1️⃣").unwrap();
+        let reached = db.marathon_reaction_reached_at(id, "1️⃣", 2).unwrap();
+        assert!(reached.is_some());
     }
 }
