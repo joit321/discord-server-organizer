@@ -58,6 +58,8 @@ pub async fn run_once(
     test_guild_id: Option<GuildId>,
     now_utc: DateTime<Utc>,
 ) {
+    process_completions(http, db, test_guild_id, now_utc).await;
+
     let settings_list = match db.list_settings() {
         Ok(list) => list,
         Err(err) => {
@@ -72,6 +74,39 @@ pub async fn run_once(
             continue;
         }
         process_guild(http, db, &settings, now_utc).await;
+    }
+}
+
+async fn process_completions(
+    http: &Http,
+    db: &Db,
+    test_guild_id: Option<GuildId>,
+    now_utc: DateTime<Utc>,
+) {
+    let marathons = match db.list_active_marathons() {
+        Ok(marathons) => marathons,
+        Err(err) => {
+            eprintln!("Планировщик: ошибка чтения активных киномарафонов: {err:?}");
+            return;
+        }
+    };
+
+    for marathon in marathons {
+        let guild_id = GuildId::new(marathon.guild_id);
+        if !crate::test_mode::is_allowed(test_guild_id, guild_id) {
+            continue;
+        }
+        let Some(completed_at) = crate::completion::completion_due(&marathon, now_utc) else {
+            continue;
+        };
+        let settings = db
+            .get_or_create_settings(marathon.guild_id)
+            .unwrap_or_else(|err| {
+                eprintln!("Планировщик: ошибка загрузки настроек для завершения: {err:?}");
+                GuildSettings::defaults(marathon.guild_id)
+            });
+        crate::completion::finish_marathon(http, db, &marathon, &settings, completed_at, false)
+            .await;
     }
 }
 

@@ -125,6 +125,9 @@ CREATE TABLE scheduler_runs (
 
 ALTER TABLE marathons ADD COLUMN service_message_id INTEGER;
 "#,
+    r#"
+ALTER TABLE marathons ADD COLUMN manual_completed INTEGER NOT NULL DEFAULT 0;
+"#,
 ];
 
 pub struct Db {
@@ -490,50 +493,9 @@ impl Db {
     pub fn archive_movie(&self, guild_id: u64, film_id: u64, watched_at: &str) -> DbResult<bool> {
         let mut conn = self.lock();
         let tx = conn.transaction()?;
-
-        let exists: i64 = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM movies WHERE film_id = ?1)",
-            params![film_id as i64],
-            |row| row.get(0),
-        )?;
-        if exists == 0 {
-            return Ok(false);
-        }
-
-        let (watched_count, likes_count): (i64, i64) = tx.query_row(
-            "SELECT
-                COALESCE(SUM(CASE WHEN vote_type = 'want_to_watch' THEN 1 ELSE 0 END), 0),
-                COALESCE(SUM(CASE WHEN vote_type = 'like' THEN 1 ELSE 0 END), 0)
-             FROM movie_votes
-             WHERE guild_id = ?1 AND film_id = ?2",
-            params![guild_id as i64, film_id as i64],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO movie_library
-                (guild_id, film_id, watched_at, likes_count, watched_count)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                guild_id as i64,
-                film_id as i64,
-                watched_at,
-                likes_count,
-                watched_count
-            ],
-        )?;
-
-        tx.execute(
-            "DELETE FROM movie_votes WHERE guild_id = ?1 AND film_id = ?2",
-            params![guild_id as i64, film_id as i64],
-        )?;
-        tx.execute(
-            "DELETE FROM guild_movies WHERE guild_id = ?1 AND film_id = ?2",
-            params![guild_id as i64, film_id as i64],
-        )?;
-
+        let inserted = archive_movie_in_tx(&tx, guild_id, film_id, watched_at)?;
         tx.commit()?;
-        Ok(inserted > 0)
+        Ok(inserted)
     }
 
     pub fn library(&self, guild_id: u64) -> DbResult<Vec<LibraryMovie>> {
@@ -622,6 +584,59 @@ impl Db {
             row_to_marathon,
         )
         .optional()
+    }
+
+    pub fn list_active_marathons(&self) -> DbResult<Vec<Marathon>> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT id, guild_id, film_id, announcement_channel_id,
+                    announcement_message_id, scheduled_event_id,
+                    base_start_at, current_start_at, duration_minutes, status,
+                    service_message_id
+             FROM marathons
+             WHERE status IN ('scheduled', 'rescheduled')
+             ORDER BY id ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_marathon)?;
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row?);
+        }
+        Ok(result)
+    }
+
+    /// Атомарно завершает активный киномарафон и переносит фильм в архив.
+    pub fn complete_marathon_and_archive(
+        &self,
+        marathon_id: i64,
+        guild_id: u64,
+        film_id: u64,
+        completed_at: &str,
+        manual: bool,
+    ) -> DbResult<CompletionResult> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let updated = tx.execute(
+            "UPDATE marathons
+             SET status = 'completed',
+                 completed_at = ?2,
+                 updated_at = ?2,
+                 manual_completed = ?3
+             WHERE id = ?1 AND status IN ('scheduled', 'rescheduled')",
+            params![marathon_id, completed_at, i64::from(manual)],
+        )?;
+        if updated == 0 {
+            return Ok(CompletionResult {
+                transitioned: false,
+                archived: false,
+            });
+        }
+        let archived = archive_movie_in_tx(&tx, guild_id, film_id, completed_at)?;
+        tx.commit()?;
+        Ok(CompletionResult {
+            transitioned: true,
+            archived,
+        })
     }
 
     pub fn update_marathon_service_message(
@@ -896,6 +911,61 @@ pub struct Marathon {
     pub service_message_id: Option<u64>,
 }
 
+pub struct CompletionResult {
+    pub transitioned: bool,
+    pub archived: bool,
+}
+
+fn archive_movie_in_tx(
+    tx: &rusqlite::Transaction<'_>,
+    guild_id: u64,
+    film_id: u64,
+    watched_at: &str,
+) -> DbResult<bool> {
+    let exists: i64 = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM movies WHERE film_id = ?1)",
+        params![film_id as i64],
+        |row| row.get(0),
+    )?;
+    if exists == 0 {
+        return Ok(false);
+    }
+
+    let (watched_count, likes_count): (i64, i64) = tx.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN vote_type = 'want_to_watch' THEN 1 ELSE 0 END), 0),
+            COALESCE(SUM(CASE WHEN vote_type = 'like' THEN 1 ELSE 0 END), 0)
+         FROM movie_votes
+         WHERE guild_id = ?1 AND film_id = ?2",
+        params![guild_id as i64, film_id as i64],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+
+    let inserted = tx.execute(
+        "INSERT OR IGNORE INTO movie_library
+            (guild_id, film_id, watched_at, likes_count, watched_count)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            guild_id as i64,
+            film_id as i64,
+            watched_at,
+            likes_count,
+            watched_count
+        ],
+    )?;
+
+    tx.execute(
+        "DELETE FROM movie_votes WHERE guild_id = ?1 AND film_id = ?2",
+        params![guild_id as i64, film_id as i64],
+    )?;
+    tx.execute(
+        "DELETE FROM guild_movies WHERE guild_id = ?1 AND film_id = ?2",
+        params![guild_id as i64, film_id as i64],
+    )?;
+
+    Ok(inserted > 0)
+}
+
 fn opt_u64(row: &Row<'_>, idx: usize) -> rusqlite::Result<Option<u64>> {
     Ok(row.get::<_, Option<i64>>(idx)?.map(|v| v as u64))
 }
@@ -962,7 +1032,7 @@ mod tests {
                     r.get(0)
                 })
                 .unwrap();
-            assert_eq!(version, 2);
+            assert_eq!(version, 3);
         }
         // Повторный запуск миграций на той же БД не должен падать.
         let mut conn = db.lock();
@@ -1153,6 +1223,14 @@ mod tests {
 
         db.cancel_marathon(id).unwrap();
         assert!(db.get_active_marathon(GUILD_A).unwrap().is_none());
+
+        // Отменённый марафон нельзя завершить и архивировать.
+        let result = db
+            .complete_marathon_and_archive(id, GUILD_A, 1, "2026-12-26T16:00:00Z", false)
+            .unwrap();
+        assert!(!result.transitioned);
+        assert!(!result.archived);
+        assert!(db.library(GUILD_A).unwrap().is_empty());
     }
 
     #[test]
@@ -1208,6 +1286,61 @@ mod tests {
             !db.has_scheduler_run(GUILD_B, "announcement", "2026-12-25")
                 .unwrap()
         );
+    }
+
+    #[test]
+    fn complete_marathon_and_archive_is_atomic_and_idempotent() {
+        let db = Db::open_in_memory().unwrap();
+        db.upsert_movie(&movie(7, "Архивный фильм")).unwrap();
+        db.add_guild_movie(GUILD_A, 7).unwrap();
+        db.add_guild_movie(GUILD_B, 7).unwrap();
+        db.toggle_vote(GUILD_A, 7, 1, VoteType::Like).unwrap();
+        db.toggle_vote(GUILD_A, 7, 2, VoteType::Like).unwrap();
+        db.toggle_vote(GUILD_A, 7, 1, VoteType::WantToWatch)
+            .unwrap();
+        db.toggle_vote(GUILD_B, 7, 1, VoteType::Like).unwrap();
+
+        let id = db
+            .create_marathon(&NewMarathon {
+                guild_id: GUILD_A,
+                film_id: 7,
+                announcement_channel_id: Some(500),
+                announcement_message_id: Some(600),
+                scheduled_event_id: Some(700),
+                base_start_at: "2026-12-26T14:00:00Z".to_string(),
+                current_start_at: "2026-12-26T14:00:00Z".to_string(),
+                duration_minutes: 120,
+            })
+            .unwrap();
+        assert_eq!(db.list_active_marathons().unwrap().len(), 1);
+
+        let result = db
+            .complete_marathon_and_archive(id, GUILD_A, 7, "2026-12-26T16:00:00Z", false)
+            .unwrap();
+        assert!(result.transitioned);
+        assert!(result.archived);
+
+        assert!(db.get_active_marathon(GUILD_A).unwrap().is_none());
+        assert!(db.list_active_marathons().unwrap().is_empty());
+        assert!(db.top_movies(GUILD_A).unwrap().is_empty());
+        assert_eq!(db.vote_counts(GUILD_A, 7).unwrap(), (0, 0));
+        // Другая гильдия не затронута.
+        assert_eq!(db.vote_counts(GUILD_B, 7).unwrap(), (0, 1));
+
+        let library = db.library(GUILD_A).unwrap();
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].likes_count, 2);
+        assert_eq!(library[0].watched_count, 1);
+        assert_eq!(library[0].watched_at, "2026-12-26T16:00:00Z");
+
+        // Повторная обработка не дублирует архив и ничего не ломает.
+        let repeat = db
+            .complete_marathon_and_archive(id, GUILD_A, 7, "2026-12-26T16:05:00Z", false)
+            .unwrap();
+        assert!(!repeat.transitioned);
+        assert!(!repeat.archived);
+        assert_eq!(db.library(GUILD_A).unwrap().len(), 1);
+        assert_eq!(db.vote_counts(GUILD_B, 7).unwrap(), (0, 1));
     }
 
     #[test]

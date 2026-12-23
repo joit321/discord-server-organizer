@@ -1,6 +1,8 @@
 pub mod coin;
 pub mod eight_ball;
+pub mod finish;
 pub mod hello;
+pub mod library;
 pub mod movie;
 pub mod settings;
 pub mod topmovie;

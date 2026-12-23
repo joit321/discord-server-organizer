@@ -1,6 +1,8 @@
 mod commands;
+mod completion;
 mod db;
 mod marathon;
+mod permissions;
 mod reactions;
 mod scheduler;
 mod test_mode;
@@ -92,6 +94,8 @@ impl EventHandler for Handler {
                 "topmovie" => commands::topmovie::run(&ctx, &command).await,
                 "8ball" => commands::eight_ball::run(&ctx, &command).await,
                 "settings" => commands::settings::run(&ctx, &command).await,
+                "finish" => commands::finish::run(&ctx, &command).await,
+                "library" => commands::library::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
             Interaction::Component(component) => {
@@ -99,6 +103,8 @@ impl EventHandler for Handler {
                     commands::movie::handle_button(&ctx, &component).await
                 } else if component.data.custom_id.starts_with("topmovie_") {
                     commands::topmovie::handle_button(&ctx, &component).await
+                } else if component.data.custom_id.starts_with("library_page_") {
+                    commands::library::handle_button(&ctx, &component).await
                 }
             }
             _ => {}
@@ -116,6 +122,8 @@ impl EventHandler for Handler {
             commands::eight_ball::register(),
             commands::topmovie::register(),
             commands::settings::register(),
+            commands::finish::register(),
+            commands::library::register(),
         ];
 
         if let Some(guild) = self.test_guild_id {

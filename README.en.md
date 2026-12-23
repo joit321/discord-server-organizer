@@ -14,13 +14,15 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 - **`/settings`** — per-server settings (available to members with Manage Server or Administrator permission).
 - **Weekly movie marathon** — at the configured time (Friday 18:00 by default) the bot posts an announcement of the server's top-1 movie, creates a Discord scheduled event in the voice channel, and adds control reactions. If the suggestion list is empty, it posts a placeholder message.
 - **Reaction controls** — ❌ cancels the marathon, 1️⃣/2️⃣ choose Saturday/Sunday, ⬅️/➡️ shift the time by one hour; the reaction threshold is configurable via `/settings`.
+- **Completion and archive** — after the event ends, the movie is automatically moved from suggestions to the server library with its recorded votes; admins can complete a marathon manually with `/finish`.
+- **`/library`** — server movie library with 5 movies per page.
 - **Basic commands** — `/hello`, `/coin`, `/8ball`, and the text command `!ping`.
 - **Multi-guild support** — movie data, votes, and settings are isolated per server; all data is stored in SQLite and survives restarts.
 - **Test mode** — when `GUILD_ID` is set, the bot works only on that server.
 
 ### Planned
 
-- Automatic marathon completion after the event ends, moving the movie to the server library, manual completion by admins, and the `/library` command.
+- Final testing and stabilization (stage 9).
 
 ---
 
@@ -34,6 +36,8 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 | `/movie <name>` | Search Kinopoisk and show a movie card with voting buttons |
 | `/topmovie` | Show the server movie ranking |
 | `/settings` | Server settings (see below) |
+| `/finish` | Manually complete the active marathon and move the movie to the archive (Manage Server / Administrator) |
+| `/library` | Server movie library: watched movies with pagination |
 | `!ping` | Check that the bot responds |
 
 ### `/settings` subcommands
@@ -73,6 +77,18 @@ Reactions under the announcement work as follows (unique users are counted, bots
 | `➡️` | move the time 1 hour later |
 
 An action triggers when it reaches the `reaction-threshold` (default `3`). Priorities: `❌` > day (`1️⃣`/`2️⃣`) > hour (`⬅️`/`➡️`); on a tie, `1️⃣` beats `2️⃣`. The day choice and hour shift can be combined; the shift never moves the event outside the selected day. The bot reports the new time or cancellation via a service message in the announcement channel. Announcement, event, and reaction state is stored in SQLite and survives restarts.
+
+### Marathon completion and `/library`
+
+After the event ends (start + `duration`), the scheduler automatically completes the marathon:
+
+- the movie is removed from active suggestions and `/topmovie`, and its votes are reset;
+- the movie is added to the server library with its viewing date and recorded ❤️/👁️ counts;
+- a completion notification is posted in the announcement channel;
+- cancelled marathons are never archived;
+- archiving is idempotent, and overdue events are processed on the next bot startup.
+
+Admins can finish an active marathon early with `/finish`. `/library` shows the archive with 5 movies per page (title, year, viewing date, likes and “want to watch” counts) with navigation buttons.
 
 ---
 
@@ -149,8 +165,10 @@ src/
 ├── main.rs                  # bot startup, event handlers, command registration
 ├── test_mode.rs             # test mode check based on GUILD_ID
 ├── marathon.rs              # marathon schedule calculation and reaction priorities
-├── scheduler.rs             # background scheduler for announcements and Discord events
+├── scheduler.rs             # background scheduler for announcements, events and completion
 ├── reactions.rs             # reaction handling ❌/1️⃣/2️⃣/⬅️/➡️
+├── completion.rs            # marathon completion and archiving
+├── permissions.rs           # Manage Server / Administrator permission check
 ├── db/mod.rs                # SQLite: migrations, models, repositories
 └── commands/
     ├── coin.rs              # /coin
@@ -159,6 +177,8 @@ src/
     ├── movie.rs             # /movie and voting buttons
     ├── topmovie.rs          # /topmovie and pagination
     ├── settings.rs          # /settings
+    ├── finish.rs            # /finish
+    ├── library.rs           # /library and pagination
     └── voice_radar.rs       # voice channel alerts
 ```
 
@@ -172,8 +192,7 @@ All user data is stored in SQLite:
 - `movies` — Kinopoisk movie catalog;
 - `guild_movies` — active movie suggestions per server;
 - `movie_votes` — likes and “want to watch” votes;
-- `movie_library` — archive of watched movies (future use);
-- `movie_library` — archive of watched movies (future use);
+- `movie_library` — archive of watched movies;
 - `marathons` — movie marathons (announcement, Discord event, base/current time, status);
 - `marathon_reactions` — user reactions under announcements;
 - `scheduler_runs` — idempotency of scheduler runs (prevents duplicate announcements).
