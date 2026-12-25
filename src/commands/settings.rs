@@ -119,7 +119,7 @@ pub fn register() -> CreateCommand {
             subcommand_option("timezone", "Часовой пояс сервера").add_sub_option(
                 CreateCommandOption::new(
                     CommandOptionType::String,
-                    "value",
+                    "Timezone",
                     "IANA-таймзона, например Europe/Moscow",
                 )
                 .required(true),
