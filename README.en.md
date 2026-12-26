@@ -17,7 +17,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 - **Completion and archive** — after the event ends, the movie is automatically moved from suggestions to the server library with its recorded votes; admins can complete a marathon manually with `/finish`.
 - **`/library`** — server movie library with 5 movies per page.
 - **`/testmarathon`** — admin-only test marathon announcement: posts a “TEST” card with reactions and a test Discord event without changing the real schedule, votes, or archive.
-- **`/update` and auto-update** — admins can download a new binary from `UPDATE_URL` and atomically replace the current one; with `UPDATE_INTERVAL_MINUTES` the bot checks for updates itself, and with `UPDATE_AUTO_RESTART=1` it exits so Docker/systemd restarts the new version.
+- **`/update` and update staging** — a trusted admin (`Manage Server` plus a Discord ID in `UPDATE_ADMIN_IDS`) can download a candidate from `UPDATE_URL` into the mounted `UPDATE_DIR` (`discord_bot_rust.new`); the bot never replaces itself or restarts, while a host script applies the update. With `UPDATE_INTERVAL_MINUTES` the bot checks for updates and stages candidates by itself.
 - **Basic commands** — `/hello`, `/coin`, `/8ball`, and the text command `!ping`.
 - **Multi-guild support** — movie data, votes, and settings are isolated per server; all data is stored in SQLite and survives restarts.
 - **Test mode** — when `GUILD_ID` is set, the bot works only on that server.
@@ -41,7 +41,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 | `/finish` | Manually complete the active marathon and move the movie to the archive (Manage Server / Administrator) |
 | `/library` | Server movie library: watched movies with pagination |
 | `/testmarathon [cleanup]` | Test announcement with reactions and a Discord event (Manage Server / Administrator); `cleanup:true` cancels active test marathons and deletes their events |
-| `/update [url] [restart]` | Download an update binary and atomically replace the current file (Manage Server / Administrator); `restart:true` exits so Docker/systemd restarts the new binary |
+| `/update` | Download an update candidate into `UPDATE_DIR` (`discord_bot_rust.new`) for a host script to apply (Manage Server / Administrator and `UPDATE_ADMIN_IDS`); the bot does not replace itself or restart |
 | `!ping` | Check that the bot responds |
 
 ### `/settings` subcommands
@@ -94,16 +94,18 @@ After the event ends (start + `duration`), the scheduler automatically completes
 
 Admins can finish an active marathon early with `/finish`. `/library` shows the archive with 5 movies per page (title, year, viewing date, likes and “want to watch” counts) with navigation buttons.
 
-### Updating the bot (`/update` and auto-update)
+### Update staging (`/update` and `UPDATE_INTERVAL_MINUTES`)
 
-Updates are installed over the current binary file (`current_exe()`, or `UPDATE_TARGET_PATH`):
+The bot never replaces its own executable and never restarts the container. `/update` only downloads a candidate into a separate mounted directory, and the host script decides whether to install it:
 
-- `/update` (or `/update url:https://...`) downloads the file from `UPDATE_URL`/`url`, verifies it is a non-empty Linux ELF binary up to 200 MB, writes a temporary file next to the binary, and atomically replaces it with `rename`;
-- `/update restart:true` (or `UPDATE_AUTO_RESTART=1`) exits the process after replying so Docker with a restart policy or systemd (`Restart=always`) starts the new binary;
-- if `UPDATE_INTERVAL_MINUTES > 0`, the bot checks `UPDATE_URL` on that interval (first check 15 seconds after startup) and replaces the binary only when the downloaded bytes differ from the current file; with `UPDATE_AUTO_RESTART=1` it exits after replacing so the supervisor restarts it;
-- without restart, the file is already replaced on disk, but the running process keeps the old version until restarted manually or externally.
+- `/update` and background checks require `UPDATE_URL`, `UPDATE_DIR` (a directory mounted from the host into the container), and `UPDATE_ADMIN_IDS` (trusted Discord IDs separated by commas/spaces);
+- `/update` checks `Manage Server`/`Administrator` permissions and then the Discord ID against `UPDATE_ADMIN_IDS`; users outside the list are rejected;
+- the bot downloads the file from `UPDATE_URL` (HTTPS/HTTP, up to 200 MB), verifies it is a non-empty Linux ELF binary, and atomically saves it as `UPDATE_DIR/discord_bot_rust.new` (temporary file + `rename` inside `UPDATE_DIR`, mode `0755`);
+- if the downloaded bytes match the current binary or the already staged `discord_bot_rust.new`, nothing is rewritten and nothing restarts;
+- if `UPDATE_INTERVAL_MINUTES > 0`, the bot checks `UPDATE_URL` on that interval (first check 15 seconds after startup) and stages the candidate the same way;
+- applying the update is the host script's job: verify the candidate, atomically replace the binary on the host (or rebuild the image), supply the database if needed, and restart Docker/systemd. The bot cannot escape the mounted `UPDATE_DIR` and never touches its running binary, database, or `.env`.
 
-Important: the binary directory must be writable by the bot user for atomic replacement. In Docker mount a **directory** containing the binary (e.g. `/app`), not a single file: `rename` over a bind-mounted file may fail with `Device or resource busy`. If the binary exists only inside the image, the replacement will not survive container recreation — keep it in a volume/bind mount.
+Important: do not mount the directory containing the running binary or the Docker socket into the container. A dedicated directory such as `/srv/discord-bot/update:/update`, where the bot can only write `discord_bot_rust.new`, is enough.
 
 ### Test announcement `/testmarathon`
 
@@ -139,10 +141,11 @@ KP_API_KEY=your_kinopoisk_api_key
 GUILD_ID=your_discord_server_id
 VOICE_ANNOUNCE_CHANNEL_ID=your_discord_announce_channel_id
 DATABASE_PATH=data/bot.db
-# Self-update (optional)
+# Update staging (optional)
 UPDATE_URL=https://example.com/releases/discord_bot_rust
+UPDATE_DIR=/update
+UPDATE_ADMIN_IDS=111111111111111111,222222222222222222
 UPDATE_INTERVAL_MINUTES=60
-UPDATE_AUTO_RESTART=1
 ```
 
 | Variable | Required | Purpose |
@@ -152,10 +155,10 @@ UPDATE_AUTO_RESTART=1
 | `GUILD_ID` | no | Enables test mode: commands are registered only on this server, events from other servers are ignored |
 | `VOICE_ANNOUNCE_CHANNEL_ID` | no | Default voice alert channel when not set via `/settings` |
 | `DATABASE_PATH` | no | SQLite file path (default `data/bot.db`) |
-| `UPDATE_URL` | no | Binary URL for `/update` and auto-update |
-| `UPDATE_TARGET_PATH` | no | Path of the binary to replace (defaults to the current executable) |
+| `UPDATE_URL` | no | Binary URL for `/update` and background update staging |
+| `UPDATE_DIR` | no | Mounted directory for the `discord_bot_rust.new` candidate; without it `/update` and auto-staging are unavailable |
+| `UPDATE_ADMIN_IDS` | no | Trusted Discord IDs (comma/space separated); without it `/update` is disabled |
 | `UPDATE_INTERVAL_MINUTES` | no | Background update check interval in minutes; `0` or unset disables it |
-| `UPDATE_AUTO_RESTART` | no | `1`/`true` — exit after installing an update so Docker/systemd restarts the new version |
 
 Never commit secrets or the `.env` file to the repository.
 
@@ -191,7 +194,7 @@ cargo check
 cargo test
 ```
 
-The automated tests cover ranking order, voting, settings, voice thresholds and alert cooldown, schedule and timezone math (including DST), the announcement window, atomic scheduler-run claiming, reaction priorities and transitions, completion and archiving, test marathon isolation from the real schedule, `/library` pagination, update validation and atomic binary replacement, two-guild isolation, and state persistence across restarts. A manual checklist for a test Discord server is in [`TESTING.md`](TESTING.md) (Russian).
+The automated tests cover ranking order, voting, settings, voice thresholds and alert cooldown, schedule and timezone math (including DST), the announcement window, atomic scheduler-run claiming, reaction priorities and transitions, completion and archiving, test marathon isolation from the real schedule, `/library` pagination, update validation and staging the candidate into a separate directory, two-guild isolation, and state persistence across restarts. A manual checklist for a test Discord server is in [`TESTING.md`](TESTING.md) (Russian).
 
 ---
 
@@ -250,34 +253,36 @@ journalctl -u discord-server-organizer -f
 
 SQLite migrations are applied automatically on startup. Back up the DB with `sqlite3 /var/lib/discord-server-organizer/bot.db ".backup '/backup/bot-$(date +%F).db'"` (or stop the service and copy the file). To restore: stop the service, replace the DB file, and start it again.
 
-### Self-update with systemd
+### Update staging with systemd
 
 Add to `.env`:
 
 ```env
 UPDATE_URL=https://example.com/releases/discord_bot_rust
+UPDATE_DIR=/var/lib/discord-server-organizer/updates
+UPDATE_ADMIN_IDS=your_discord_id
 UPDATE_INTERVAL_MINUTES=60
-UPDATE_AUTO_RESTART=1
 ```
 
-The `discord-bot` user must have write permission on `/opt/discord-server-organizer` (for the temporary file and `rename`). With `Restart=always`, after `/update restart:true` or an auto-update the process exits and systemd immediately starts the new binary. Only the binary itself is downloaded (never `target/release/build`).
+The `discord-bot` user only needs write permission on `UPDATE_DIR`. The bot downloads and validates an ELF candidate and saves it as `discord_bot_rust.new`; it does not modify the running binary, database, or `.env`. A host script (systemd timer/cron) takes the candidate, verifies it (e.g. SHA-256/signature), atomically replaces `/opt/discord-server-organizer/discord_bot_rust`, and restarts the service with rollback available.
 
-### Self-update with Docker
+### Update staging with Docker
 
-Mount the binary directory and the DB directory (example):
+Mount a dedicated candidate directory separately from the binary and database (example):
 
 ```bash
 docker run -d --name discord-bot --restart unless-stopped \
-  -v /srv/discord-bot/app:/app \
   -v /srv/discord-bot/data:/data \
+  -v /srv/discord-bot/updates:/update \
   -e DATABASE_PATH=/data/bot.db \
   -e UPDATE_URL=https://example.com/releases/discord_bot_rust \
+  -e UPDATE_DIR=/update \
+  -e UPDATE_ADMIN_IDS=your_discord_id \
   -e UPDATE_INTERVAL_MINUTES=60 \
-  -e UPDATE_AUTO_RESTART=1 \
   discord-server-organizer:latest /app/discord_bot_rust
 ```
 
-The container user must be able to write `/srv/discord-bot/app`, and the directory must contain `discord_bot_rust`. Do not mount a single binary file: atomic `rename` over a bind-mounted file may fail (`Device or resource busy`). When the container is recreated from the image, an updated binary survives only in the mounted directory; if the binary lives inside the image, the replacement is lost. `--restart unless-stopped` (or an external supervisor) is enough to restart the container after the process exits.
+`/srv/discord-bot/updates` must be writable by the container user. The bot never replaces the binary inside the container and never restarts the container: `/update` or the background check only writes `discord_bot_rust.new` into `/update`. The administrator's host script takes the candidate, verifies it, updates the image/binary, supplies the current database, and restarts Docker with the bot environment. This way the bot never gets access to the Docker socket or host files, and installation stays under administrator control.
 
 ---
 
@@ -304,7 +309,7 @@ src/
     ├── finish.rs            # /finish
     ├── library.rs           # /library and pagination
     ├── test_marathon.rs     # /testmarathon — test announcement and cleanup
-    ├── update.rs            # /update, self-update, atomic binary replacement
+    ├── update.rs            # /update and background staging of discord_bot_rust.new
     └── voice_radar.rs       # voice channel alerts (with cooldown)
 ```
 

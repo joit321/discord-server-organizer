@@ -1,88 +1,33 @@
 use crate::permissions::has_manage_permissions;
 use serenity::all::{
-    CommandInteraction, CommandOptionType, Context, CreateCommand, CreateCommandOption,
-    EditInteractionResponse, Permissions, ResolvedValue,
+    CommandInteraction, Context, CreateCommand, EditInteractionResponse, Permissions,
 };
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const MAX_UPDATE_SIZE: u64 = 200 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// Имя файла-кандидата в UPDATE_DIR, который забирает хост-скрипт обновления.
+pub const STAGED_FILE_NAME: &str = "discord_bot_rust.new";
 
 pub fn register() -> CreateCommand {
     CreateCommand::new("update")
-        .description("Скачать обновление бота и заменить бинарник (для админов)")
+        .description("Скачать обновление в папку для хост-скрипта (бот сам себя не заменяет)")
         .default_member_permissions(Permissions::MANAGE_GUILD)
         .dm_permission(false)
-        .add_option(
-            CreateCommandOption::new(
-                CommandOptionType::String,
-                "url",
-                "URL бинарника обновления (по умолчанию из UPDATE_URL)",
-            )
-            .required(false),
-        )
-        .add_option(
-            CreateCommandOption::new(
-                CommandOptionType::Boolean,
-                "restart",
-                "Завершить процесс после замены, чтобы Docker/systemd перезапустил бота",
-            )
-            .required(false),
-        )
 }
 
-fn string_option<'a>(interaction: &'a CommandInteraction, name: &str) -> Option<&'a str> {
-    interaction
-        .data
-        .options()
-        .into_iter()
-        .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::String(value) => Some(value),
-            _ => None,
-        })
+fn parse_admin_ids(raw: &str) -> Vec<u64> {
+    raw.split(|ch: char| ch == ',' || ch == ';' || ch.is_whitespace())
+        .filter(|part| !part.is_empty())
+        .filter_map(|part| part.parse::<u64>().ok())
+        .collect()
 }
 
-fn boolean_option(interaction: &CommandInteraction, name: &str) -> Option<bool> {
-    interaction
-        .data
-        .options()
-        .into_iter()
-        .find(|option| option.name == name)
-        .and_then(|option| match option.value {
-            ResolvedValue::Boolean(value) => Some(value),
-            _ => None,
-        })
-}
-
-fn env_flag(name: &str) -> bool {
-    match std::env::var(name) {
-        Ok(raw) => matches!(
-            raw.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        ),
-        Err(_) => false,
-    }
-}
-
-fn auto_restart_enabled() -> bool {
-    env_flag("UPDATE_AUTO_RESTART")
-}
-
-fn resolve_update_url(interaction: &CommandInteraction) -> Option<String> {
-    if let Some(url) = string_option(interaction, "url") {
-        let trimmed = url.trim();
-        if !trimmed.is_empty() {
-            return Some(trimmed.to_string());
-        }
-    }
-    let raw = std::env::var("UPDATE_URL").ok()?;
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
+fn allowed_admin_ids() -> Vec<u64> {
+    match std::env::var("UPDATE_ADMIN_IDS") {
+        Ok(raw) => parse_admin_ids(&raw),
+        Err(_) => Vec::new(),
     }
 }
 
@@ -92,6 +37,39 @@ fn validate_update_url(url: &str) -> Result<(), String> {
     } else {
         Err("URL обновления должен начинаться с `https://` или `http://`.".to_string())
     }
+}
+
+fn update_url() -> Result<String, String> {
+    let raw = std::env::var("UPDATE_URL")
+        .map_err(|_| "UPDATE_URL не задан в окружении контейнера/сервиса.".to_string())?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("UPDATE_URL пуст.".to_string());
+    }
+    validate_update_url(trimmed)?;
+    Ok(trimmed.to_string())
+}
+
+fn staging_dir() -> Result<PathBuf, String> {
+    let raw = std::env::var("UPDATE_DIR").map_err(|_| {
+        "UPDATE_DIR не задан: смонтируйте папку обновлений в контейнер.".to_string()
+    })?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("UPDATE_DIR пуст.".to_string());
+    }
+    let dir = PathBuf::from(trimmed);
+    if !dir.is_dir() {
+        return Err(format!(
+            "UPDATE_DIR `{}` не существует или не является каталогом.",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
+fn staged_path(dir: &Path) -> PathBuf {
+    dir.join(STAGED_FILE_NAME)
 }
 
 fn looks_like_update_binary(bytes: &[u8]) -> bool {
@@ -106,17 +84,6 @@ fn looks_like_update_binary(bytes: &[u8]) -> bool {
     {
         true
     }
-}
-
-fn update_target_path() -> Result<PathBuf, String> {
-    if let Ok(custom) = std::env::var("UPDATE_TARGET_PATH") {
-        let trimmed = custom.trim();
-        if !trimmed.is_empty() {
-            return Ok(PathBuf::from(trimmed));
-        }
-    }
-    std::env::current_exe()
-        .map_err(|err| format!("не удалось определить путь к текущему бинарнику: {err}"))
 }
 
 async fn download_update(url: &str) -> Result<Vec<u8>, String> {
@@ -167,7 +134,9 @@ async fn download_update(url: &str) -> Result<Vec<u8>, String> {
     Ok(bytes.to_vec())
 }
 
-fn install_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
+/// Атомарно кладёт скачанный бинарник-кандидат в `UPDATE_DIR`.
+/// Текущий исполняемый файл бота не изменяется.
+fn stage_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
@@ -175,13 +144,13 @@ fn install_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("discord_bot_rust");
+        .unwrap_or(STAGED_FILE_NAME);
     let timestamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_nanos())
         .unwrap_or(0);
     let temp_path = parent.join(format!(
-        ".{file_name}.update-{}-{timestamp}.tmp",
+        ".{file_name}.stage-{}-{timestamp}.tmp",
         std::process::id()
     ));
 
@@ -195,23 +164,55 @@ fn install_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let permissions = std::fs::metadata(path)
-            .map(|meta| meta.permissions())
-            .unwrap_or_else(|_| std::fs::Permissions::from_mode(0o755));
-        if let Err(err) = std::fs::set_permissions(&temp_path, permissions) {
+        if let Err(err) =
+            std::fs::set_permissions(&temp_path, std::fs::Permissions::from_mode(0o755))
+        {
             let _ = std::fs::remove_file(&temp_path);
-            return Err(format!("не удалось выставить права на бинарник: {err}"));
+            return Err(format!(
+                "не удалось выставить права на файл обновления: {err}"
+            ));
         }
     }
 
     if let Err(err) = std::fs::rename(&temp_path, path) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(format!(
-            "не удалось заменить бинарник {}: {err}",
+            "не удалось сохранить файл обновления {}: {err}",
             path.display()
         ));
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum StageOutcome {
+    UpToDate,
+    AlreadyStaged(PathBuf),
+    Staged { path: PathBuf, size: usize },
+}
+
+async fn stage_latest_update() -> Result<StageOutcome, String> {
+    let url = update_url()?;
+    let dir = staging_dir()?;
+    let target = staged_path(&dir);
+    let bytes = download_update(&url).await?;
+
+    if let Ok(current) = std::env::current_exe().and_then(std::fs::read) {
+        if current == bytes {
+            return Ok(StageOutcome::UpToDate);
+        }
+    }
+    if let Ok(existing) = std::fs::read(&target) {
+        if existing == bytes {
+            return Ok(StageOutcome::AlreadyStaged(target));
+        }
+    }
+
+    stage_update(&target, &bytes)?;
+    Ok(StageOutcome::Staged {
+        path: target,
+        size: bytes.len(),
+    })
 }
 
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
@@ -243,88 +244,78 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         return;
     }
 
-    let Some(url) = resolve_update_url(interaction) else {
+    let admins = allowed_admin_ids();
+    if admins.is_empty() {
         respond_ephemeral(
             ctx,
             interaction,
-            "❌ Не задан URL обновления. Укажите `UPDATE_URL` в окружении или параметр `url`.",
+            "❌ Команда `/update` отключена. Хост должен задать `UPDATE_ADMIN_IDS` со списком Discord ID доверенных администраторов.",
         )
         .await;
         return;
-    };
+    }
+    if !admins.contains(&interaction.user.id.get()) {
+        respond_ephemeral(
+            ctx,
+            interaction,
+            "❌ Команда `/update` доступна только Discord-пользователям из `UPDATE_ADMIN_IDS`.",
+        )
+        .await;
+        return;
+    }
 
-    let bytes = match download_update(&url).await {
-        Ok(bytes) => bytes,
+    match stage_latest_update().await {
+        Ok(StageOutcome::UpToDate) => {
+            respond_ephemeral(
+                ctx,
+                interaction,
+                "✅ Установленный бинарник уже совпадает с файлом по `UPDATE_URL`; обновление не требуется.",
+            )
+            .await;
+        }
+        Ok(StageOutcome::AlreadyStaged(path)) => {
+            respond_ephemeral(
+                ctx,
+                interaction,
+                &format!(
+                    "⏳ Обновление уже лежит в `{}` и ожидает обработки хост-скриптом. Бот сам себя не заменяет и не перезапускает.",
+                    path.display()
+                ),
+            )
+            .await;
+        }
+        Ok(StageOutcome::Staged { path, size }) => {
+            let size_mb = size as f64 / (1024.0 * 1024.0);
+            respond_ephemeral(
+                ctx,
+                interaction,
+                &format!(
+                    "✅ Обновление скачано ({size_mb:.1} МБ) и сохранено в `{}`.\n\
+Бот не заменяет свой бинарник и не перезапускает контейнер: файл должен проверить и применить хост-скрипт обновления.",
+                    path.display()
+                ),
+            )
+            .await;
+        }
         Err(err) => {
-            eprintln!("Ошибка скачивания обновления: {err}");
+            eprintln!("Ошибка подготовки обновления: {err}");
             respond_ephemeral(
                 ctx,
                 interaction,
                 &format!("❌ Не удалось скачать обновление: {err}"),
             )
             .await;
-            return;
         }
-    };
-
-    let target = match update_target_path() {
-        Ok(path) => path,
-        Err(err) => {
-            respond_ephemeral(ctx, interaction, &format!("❌ {err}")).await;
-            return;
-        }
-    };
-
-    if let Err(err) = install_update(&target, &bytes) {
-        eprintln!("Ошибка установки обновления: {err}");
-        respond_ephemeral(
-            ctx,
-            interaction,
-            &format!("❌ Не удалось установить обновление: {err}"),
-        )
-        .await;
-        return;
-    }
-
-    let size_mb = bytes.len() as f64 / (1024.0 * 1024.0);
-    let restart = boolean_option(interaction, "restart").unwrap_or_else(auto_restart_enabled);
-    let mut text = format!(
-        "✅ Обновление скачано ({size_mb:.1} МБ) и установлено в `{}`.\nПерезапустите бота, чтобы запустить новую версию.",
-        target.display()
-    );
-    if restart {
-        text.push_str("\n♻️ Процесс завершится через 2 секунды — контейнер/сервис должен перезапустить новую версию.");
-    }
-    respond_ephemeral(ctx, interaction, &text).await;
-
-    if restart {
-        tokio::spawn(async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            std::process::exit(0);
-        });
     }
 }
 
-/// Проверяет обновление по `UPDATE_URL` и заменяет бинарник, только если
-/// скачанный файл отличается от текущего. Возвращает `Ok(true)`, если файл обновлён.
-pub async fn auto_update_check() -> Result<bool, String> {
-    let raw = std::env::var("UPDATE_URL").map_err(|_| "UPDATE_URL не задан".to_string())?;
-    let url = raw.trim();
-    if url.is_empty() {
-        return Err("UPDATE_URL пуст".to_string());
-    }
-    let bytes = download_update(url).await?;
-    let target = update_target_path()?;
-    if let Ok(current) = std::fs::read(&target) {
-        if current == bytes {
-            return Ok(false);
-        }
-    }
-    install_update(&target, &bytes)?;
-    Ok(true)
+/// Проверяет обновление и при отличии от текущего/уже подготовленного файла
+/// складывает кандидата в `UPDATE_DIR`. Ничего не заменяет и не завершает процесс.
+async fn auto_update_check() -> Result<StageOutcome, String> {
+    stage_latest_update().await
 }
 
-/// Запускает фоновую проверку обновлений, если задан `UPDATE_INTERVAL_MINUTES > 0`.
+/// Запускает фоновую подготовку обновлений, если задан `UPDATE_INTERVAL_MINUTES > 0`.
 pub fn spawn_auto_update() {
     let Ok(raw) = std::env::var("UPDATE_INTERVAL_MINUTES") else {
         return;
@@ -338,22 +329,21 @@ pub fn spawn_auto_update() {
     if minutes == 0 {
         return;
     }
-    println!("Автообновление включено: проверка раз в {minutes} мин.");
+    println!("Автоподготовка обновлений включена: проверка раз в {minutes} мин.");
     tokio::spawn(async move {
         // Небольшая задержка после старта, чтобы бот успел подключиться к Discord.
         tokio::time::sleep(Duration::from_secs(15)).await;
         loop {
             match auto_update_check().await {
-                Ok(true) => {
-                    println!("Автообновление: бинарник обновлён.");
-                    if auto_restart_enabled() {
-                        println!("Автообновление: перезапуск процесса для запуска новой версии...");
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                        std::process::exit(0);
-                    }
+                Ok(StageOutcome::Staged { path, size }) => {
+                    let size_mb = size as f64 / (1024.0 * 1024.0);
+                    println!(
+                        "Автообновление: кандидат {size_mb:.1} МБ сохранён в {}",
+                        path.display()
+                    );
                 }
-                Ok(false) => {}
-                Err(err) => eprintln!("Автообновление: ошибка проверки: {err}"),
+                Ok(StageOutcome::AlreadyStaged(_)) | Ok(StageOutcome::UpToDate) => {}
+                Err(err) => eprintln!("Автообновление: ошибка подготовки: {err}"),
             }
             let sleep_minutes = minutes.max(1);
             tokio::time::sleep(Duration::from_secs(sleep_minutes.saturating_mul(60))).await;
@@ -367,6 +357,17 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "discord_bot_update_test_{label}_{}_{}",
+            std::process::id(),
+            counter
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn update_url_validation_accepts_http_and_https_only() {
@@ -390,24 +391,22 @@ mod tests {
     }
 
     #[test]
-    fn install_update_replaces_file_atomically_and_keeps_executable() {
-        let counter = TEMP_COUNTER.fetch_add(1, Ordering::SeqCst);
-        let dir = std::env::temp_dir().join(format!(
-            "discord_bot_update_test_{}_{}",
-            std::process::id(),
-            counter
-        ));
-        std::fs::create_dir_all(&dir).unwrap();
-        let target = dir.join("discord_bot_rust");
-        std::fs::write(&target, b"old-binary").unwrap();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
+    fn admin_ids_parser_accepts_commas_semicolons_and_spaces() {
+        assert_eq!(
+            parse_admin_ids("111, 222;333 444"),
+            vec![111, 222, 333, 444]
+        );
+        assert!(parse_admin_ids("").is_empty());
+        assert!(parse_admin_ids(" , ; ").is_empty());
+    }
 
+    #[test]
+    fn stage_update_writes_candidate_without_touching_other_files() {
+        let dir = temp_dir("stage");
+        let target = staged_path(&dir);
         let payload = b"\x7fELFnew-binary-payload";
-        install_update(&target, payload).unwrap();
+
+        stage_update(&target, payload).unwrap();
         assert_eq!(std::fs::read(&target).unwrap(), payload);
         #[cfg(unix)]
         {
@@ -415,14 +414,19 @@ mod tests {
             let mode = std::fs::metadata(&target).unwrap().permissions().mode();
             assert_eq!(mode & 0o111, 0o111);
         }
-        // Временных файлов после установки не осталось.
+        // Временных файлов после установки кандидата не осталось.
         let leftovers: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .filter_map(|entry| entry.ok())
             .map(|entry| entry.file_name().to_string_lossy().to_string())
-            .filter(|name| name != "discord_bot_rust")
+            .filter(|name| name != STAGED_FILE_NAME)
             .collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+
+        // Повторная запись заменяет кандидата атомарно.
+        let payload2 = b"\x7fELFnew-binary-payload-v2";
+        stage_update(&target, payload2).unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), payload2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
