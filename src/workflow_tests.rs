@@ -469,8 +469,14 @@ fn state_survives_restart_during_week_and_active_marathon() {
             settings.event_duration_minutes,
         );
         db.update_marathon_service_message(id, Some(1103)).unwrap();
-        db.record_scheduler_run(GUILD, TASK_ANNOUNCEMENT, &window.run_key, "announced")
-            .unwrap();
+        assert!(
+            db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, &window.run_key, "in_progress")
+                .unwrap()
+        );
+        assert!(
+            db.finish_scheduler_run(GUILD, TASK_ANNOUNCEMENT, &window.run_key, "announced")
+                .unwrap()
+        );
         db.add_marathon_reaction(id, 1, EMOJI_SUNDAY).unwrap();
         // Реакция могла прийти прямо перед остановкой бота, но ещё не применилась.
         drop(db);
@@ -487,6 +493,11 @@ fn state_survives_restart_during_week_and_active_marathon() {
     assert_eq!(active.status, "scheduled");
     assert!(
         db.has_scheduler_run(GUILD, TASK_ANNOUNCEMENT, "2026-12-25")
+            .unwrap()
+    );
+    // После перезапуска планировщик не может повторно занять тот же запуск.
+    assert!(
+        !db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, "2026-12-25", "in_progress")
             .unwrap()
     );
     assert_eq!(
@@ -678,4 +689,60 @@ fn test_marathon_reactions_do_not_touch_real_schedule_or_archive() {
     assert_eq!(db.get_active_marathon(GUILD).unwrap().unwrap().id, real_id);
     assert_eq!(db.top_movies(GUILD).unwrap()[0].film_id, 601);
     assert!(db.library(GUILD).unwrap().is_empty());
+}
+
+#[test]
+fn scheduler_run_claim_blocks_duplicates_and_releases_failed_attempts() {
+    let db = Db::open_in_memory().unwrap();
+    const GUILD: u64 = 111;
+    const KEY: &str = "2026-12-25";
+
+    // Первый процесс/тик занимает запуск атомарно.
+    assert!(
+        db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, KEY, "in_progress")
+            .unwrap()
+    );
+    // Второй тик или второй процесс не может занять тот же запуск.
+    assert!(
+        !db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, KEY, "in_progress")
+            .unwrap()
+    );
+    // Пока идёт отправка, освободить чужой запуск нельзя.
+    assert!(
+        !db.finish_scheduler_run(GUILD, TASK_ANNOUNCEMENT, "other-key", "announced")
+            .unwrap()
+    );
+
+    // Успешное завершение фиксирует результат и навсегда блокирует повтор.
+    assert!(
+        db.finish_scheduler_run(GUILD, TASK_ANNOUNCEMENT, KEY, "announced")
+            .unwrap()
+    );
+    assert!(
+        !db.release_scheduler_run(GUILD, TASK_ANNOUNCEMENT, KEY)
+            .unwrap()
+    );
+    assert!(
+        !db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, KEY, "in_progress")
+            .unwrap()
+    );
+
+    // Неудачная попытка (например, Discord API недоступен) освобождает запуск для повтора.
+    const RETRY_KEY: &str = "2027-01-01";
+    assert!(
+        db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, RETRY_KEY, "in_progress")
+            .unwrap()
+    );
+    assert!(
+        db.release_scheduler_run(GUILD, TASK_ANNOUNCEMENT, RETRY_KEY)
+            .unwrap()
+    );
+    assert!(
+        !db.has_scheduler_run(GUILD, TASK_ANNOUNCEMENT, RETRY_KEY)
+            .unwrap()
+    );
+    assert!(
+        db.claim_scheduler_run(GUILD, TASK_ANNOUNCEMENT, RETRY_KEY, "in_progress")
+            .unwrap()
+    );
 }

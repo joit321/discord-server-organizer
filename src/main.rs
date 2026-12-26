@@ -99,6 +99,7 @@ impl EventHandler for Handler {
                 "finish" => commands::finish::run(&ctx, &command).await,
                 "library" => commands::library::run(&ctx, &command).await,
                 "testmarathon" => commands::test_marathon::run(&ctx, &command).await,
+                "update" => commands::update::run(&ctx, &command).await,
                 _ => println!("Неизвестная команда: {}", command.data.name),
             },
             Interaction::Component(component) => {
@@ -128,6 +129,7 @@ impl EventHandler for Handler {
             commands::finish::register(),
             commands::library::register(),
             commands::test_marathon::register(),
+            commands::update::register(),
         ];
 
         if let Some(guild) = self.test_guild_id {
@@ -199,6 +201,7 @@ async fn main() {
     let db = Arc::new(db);
     client.data.write().await.insert::<db::DbKey>(db.clone());
     scheduler::spawn(client.http.clone(), db, test_guild_id);
+    commands::update::spawn_auto_update();
 
     if let Err(why) = client.start().await {
         println!("Ошибка в старте клиента: {why:?}");

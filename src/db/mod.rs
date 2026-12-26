@@ -721,6 +721,54 @@ impl Db {
         Ok(changed > 0)
     }
 
+    /// Атомарно занимает запуск планировщика до любых сетевых запросов.
+    /// Возвращает `false`, если запуск уже был занят/выполнен (в том числе
+    /// другим процессом или до перезапуска). Это исключает дубли анонсов и событий.
+    pub fn claim_scheduler_run(
+        &self,
+        guild_id: u64,
+        task: &str,
+        run_key: &str,
+        result: &str,
+    ) -> DbResult<bool> {
+        self.record_scheduler_run(guild_id, task, run_key, result)
+    }
+
+    /// Обновляет результат уже занятого запуска планировщика.
+    pub fn finish_scheduler_run(
+        &self,
+        guild_id: u64,
+        task: &str,
+        run_key: &str,
+        result: &str,
+    ) -> DbResult<bool> {
+        let conn = self.lock();
+        let changed = conn.execute(
+            "UPDATE scheduler_runs
+             SET result = ?4
+             WHERE guild_id = ?1 AND task = ?2 AND run_key = ?3",
+            params![guild_id as i64, task, run_key, result],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// Освобождает незавершённый запуск, чтобы планировщик мог повторить
+    /// попытку на следующем тике (например, после ошибки отправки сообщения).
+    pub fn release_scheduler_run(
+        &self,
+        guild_id: u64,
+        task: &str,
+        run_key: &str,
+    ) -> DbResult<bool> {
+        let conn = self.lock();
+        let changed = conn.execute(
+            "DELETE FROM scheduler_runs
+             WHERE guild_id = ?1 AND task = ?2 AND run_key = ?3 AND result = 'in_progress'",
+            params![guild_id as i64, task, run_key],
+        )?;
+        Ok(changed > 0)
+    }
+
     pub fn update_marathon_start(
         &self,
         marathon_id: i64,

@@ -7,4 +7,5 @@ pub mod movie;
 pub mod settings;
 pub mod test_marathon;
 pub mod topmovie;
+pub mod update;
 pub mod voice_radar;

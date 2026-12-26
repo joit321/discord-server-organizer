@@ -2,15 +2,47 @@ use crate::db::{DbKey, GuildSettings};
 use serenity::all::{
     ActivityType, ChannelId, Context, CreateAllowedMentions, CreateMessage, GuildId, VoiceState,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+/// Минимальный интервал между повторными уведомлениями об одном и том же
+/// голосовом канале/игре. Защищает от спама, когда люди заходят и выходят.
+const ALERT_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+
+#[derive(Debug, Default)]
+struct AlertGate {
+    /// Уже уведомили о текущем «выше порога» состоянии.
+    active: bool,
+    /// Когда последний раз отправляли уведомление.
+    last_sent: Option<Instant>,
+}
 
 // Ключ антиспама — (GuildId, ChannelId), чтобы разные серверы не мешали друг другу
-static NOTIFIED_CROWD: LazyLock<Mutex<HashSet<(GuildId, ChannelId)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static CROWD_GATES: LazyLock<Mutex<HashMap<(GuildId, ChannelId), AlertGate>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
-static NOTIFIED_GAMES: LazyLock<Mutex<HashSet<(GuildId, ChannelId, String)>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+static GAME_GATES: LazyLock<Mutex<HashMap<(GuildId, ChannelId, String), AlertGate>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// Пропускает уведомление только при переходе «ниже порога → выше порога»
+/// и не чаще одного раза за `cooldown`.
+fn gate_allows(gate: &mut AlertGate, now: Instant, cooldown: Duration) -> bool {
+    if gate.active {
+        return false;
+    }
+    // Состояние «выше порога» фиксируем даже при подавлении по кулдауну,
+    // чтобы не слать повторные сообщения на каждый тик, пока люди остаются в канале.
+    gate.active = true;
+    let allowed = gate
+        .last_sent
+        .map(|last| now.saturating_duration_since(last) >= cooldown)
+        .unwrap_or(true);
+    if allowed {
+        gate.last_sent = Some(now);
+    }
+    allowed
+}
 
 struct ChannelSnapshot {
     name: String,
@@ -114,6 +146,8 @@ fn evaluate_alerts(
     snapshot: &ChannelSnapshot,
     crowd_threshold: usize,
     game_threshold: usize,
+    now: Instant,
+    cooldown: Duration,
 ) -> Vec<String> {
     let crowd_threshold = crowd_threshold.max(1);
     let game_threshold = game_threshold.max(1);
@@ -122,45 +156,60 @@ fn evaluate_alerts(
 
     // 1. Сбор людей в канале
     {
-        let mut notified_crowd = NOTIFIED_CROWD.lock().unwrap();
-        let key = (guild_id, channel_id);
+        let mut gates = CROWD_GATES.lock().unwrap();
+        let gate = gates.entry((guild_id, channel_id)).or_default();
 
         if snapshot.human_count >= crowd_threshold {
-            if notified_crowd.insert(key) {
+            if gate_allows(gate, now, cooldown) {
                 messages.push(format!(
                     "@here В голосовом канале **{}** собралось уже **{}** чел. — присоединяйся!",
                     snapshot.name, snapshot.human_count
                 ));
             }
         } else {
-            notified_crowd.remove(&key);
+            gate.active = false;
         }
     }
 
     // 2. Совместная игра в канале
     {
-        let mut notified_games = NOTIFIED_GAMES.lock().unwrap();
+        let mut gates = GAME_GATES.lock().unwrap();
 
-        for (game_name, count) in &snapshot.games_count {
-            let key = (guild_id, channel_id, game_name.clone());
-            if *count >= game_threshold {
-                if notified_games.insert(key) {
-                    messages.push(format!(
-                        "@here В канале **{}** уже **{}** чел. вместе играют в **{}**! Залетай в пати!",
-                        snapshot.name, count, game_name
-                    ));
-                }
-            } else {
-                notified_games.remove(&key);
+        // Сначала сбрасываем активные «замки» для игр, которых больше нет компанией.
+        for ((g_id, ch_id, game), gate) in gates.iter_mut() {
+            if *g_id != guild_id || *ch_id != channel_id {
+                continue;
+            }
+            let count = snapshot.games_count.get(game).copied().unwrap_or(0);
+            if count < game_threshold {
+                gate.active = false;
             }
         }
 
-        // Убираем записи об играх, в которые в этом канале больше не играют компанией
-        notified_games.retain(|(g_id, ch_id, game)| {
+        for (game_name, count) in &snapshot.games_count {
+            if *count < game_threshold {
+                continue;
+            }
+            let key = (guild_id, channel_id, game_name.clone());
+            let gate = gates.entry(key).or_default();
+            if gate_allows(gate, now, cooldown) {
+                messages.push(format!(
+                    "@here В канале **{}** уже **{}** чел. вместе играют в **{}**! Залетай в пати!",
+                    snapshot.name, count, game_name
+                ));
+            }
+        }
+
+        // Убираем только неактивные записи, кулдаун которых уже истёк.
+        gates.retain(|(g_id, ch_id, _), gate| {
             if *g_id != guild_id || *ch_id != channel_id {
                 return true;
             }
-            snapshot.games_count.get(game).copied().unwrap_or(0) >= game_threshold
+            gate.active
+                || gate
+                    .last_sent
+                    .map(|last| now.saturating_duration_since(last) < cooldown)
+                    .unwrap_or(false)
         });
     }
 
@@ -196,6 +245,7 @@ pub async fn on_voice_update(ctx: &Context, old: &Option<VoiceState>, new: &Voic
 
     let crowd_threshold = settings.crowd_threshold as usize;
     let game_threshold = settings.game_threshold as usize;
+    let now = Instant::now();
 
     for channel_id in collect_affected_channels(old, new) {
         let Some(snapshot) = read_channel_snapshot(ctx, guild_id, channel_id) else {
@@ -208,6 +258,8 @@ pub async fn on_voice_update(ctx: &Context, old: &Option<VoiceState>, new: &Voic
             &snapshot,
             crowd_threshold,
             game_threshold,
+            now,
+            ALERT_COOLDOWN,
         );
 
         for text in messages {
@@ -237,23 +289,57 @@ mod tests {
         }
     }
 
+    fn alert(
+        guild: GuildId,
+        channel: ChannelId,
+        snap: &ChannelSnapshot,
+        crowd_threshold: usize,
+        game_threshold: usize,
+        now: Instant,
+    ) -> Vec<String> {
+        evaluate_alerts(
+            guild,
+            channel,
+            snap,
+            crowd_threshold,
+            game_threshold,
+            now,
+            ALERT_COOLDOWN,
+        )
+    }
+
     #[test]
     fn crowd_alert_uses_threshold_and_resets_after_falling_below() {
         let guild = GuildId::new(910_001);
         let channel = ChannelId::new(1);
+        let now = Instant::now();
 
         // Ниже порога — молчим.
-        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[]), 3, 2).is_empty());
+        assert!(alert(guild, channel, &snapshot(2, &[]), 3, 2, now).is_empty());
         // Достигли порога — одно уведомление.
-        let alerts = evaluate_alerts(guild, channel, &snapshot(3, &[]), 3, 2);
+        let alerts = alert(guild, channel, &snapshot(3, &[]), 3, 2, now);
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].contains("**3**"));
         // Повторно при том же составе — без спама.
-        assert!(evaluate_alerts(guild, channel, &snapshot(4, &[]), 3, 2).is_empty());
-        // Упали ниже порога — антиспам сбрасывается.
-        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[]), 3, 2).is_empty());
+        assert!(alert(guild, channel, &snapshot(4, &[]), 3, 2, now).is_empty());
+        // Упали ниже порога и снова поднялись в пределах кулдауна — не спамим.
+        assert!(alert(guild, channel, &snapshot(2, &[]), 3, 2, now).is_empty());
+        assert!(
+            alert(
+                guild,
+                channel,
+                &snapshot(3, &[]),
+                3,
+                2,
+                now + Duration::from_secs(60)
+            )
+            .is_empty()
+        );
+        // После кулдауна новое срабатывание снова разрешено.
+        let later = now + ALERT_COOLDOWN + Duration::from_secs(1);
+        assert!(alert(guild, channel, &snapshot(2, &[]), 3, 2, later).is_empty());
         assert_eq!(
-            evaluate_alerts(guild, channel, &snapshot(3, &[]), 3, 2).len(),
+            alert(guild, channel, &snapshot(3, &[]), 3, 2, later).len(),
             1
         );
     }
@@ -262,19 +348,34 @@ mod tests {
     fn game_alert_uses_threshold_and_is_independent_from_crowd() {
         let guild = GuildId::new(910_002);
         let channel = ChannelId::new(2);
+        let now = Instant::now();
 
         // Людей меньше порога сбора, но игроков достаточно для игры.
-        let alerts = evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2);
+        let alerts = alert(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2, now);
         assert_eq!(alerts.len(), 1);
         assert!(alerts[0].contains("Dota 2"));
 
         // Повтор не спамит.
-        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2).is_empty());
+        assert!(alert(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2, now).is_empty());
 
-        // Игроков мало — состояние сбрасывается.
-        assert!(evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 1)]), 3, 2).is_empty());
+        // Игроков мало — состояние сбрасывается; возврат в пределах кулдауна подавляется.
+        assert!(alert(guild, channel, &snapshot(2, &[("Dota 2", 1)]), 3, 2, now).is_empty());
+        assert!(
+            alert(
+                guild,
+                channel,
+                &snapshot(2, &[("Dota 2", 2)]),
+                3,
+                2,
+                now + Duration::from_secs(60)
+            )
+            .is_empty()
+        );
+        // После кулдауна игра снова уведомляет.
+        let later = now + ALERT_COOLDOWN + Duration::from_secs(1);
+        assert!(alert(guild, channel, &snapshot(2, &[("Dota 2", 1)]), 3, 2, later).is_empty());
         assert_eq!(
-            evaluate_alerts(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2).len(),
+            alert(guild, channel, &snapshot(2, &[("Dota 2", 2)]), 3, 2, later).len(),
             1
         );
     }
@@ -283,8 +384,9 @@ mod tests {
     fn crowd_and_game_alerts_can_fire_together() {
         let guild = GuildId::new(910_003);
         let channel = ChannelId::new(3);
+        let now = Instant::now();
 
-        let alerts = evaluate_alerts(guild, channel, &snapshot(3, &[("Minecraft", 3)]), 3, 2);
+        let alerts = alert(guild, channel, &snapshot(3, &[("Minecraft", 3)]), 3, 2, now);
         assert_eq!(alerts.len(), 2);
     }
 
@@ -292,11 +394,29 @@ mod tests {
     fn changed_threshold_affects_next_evaluation() {
         let guild = GuildId::new(910_004);
         let channel = ChannelId::new(4);
+        let now = Instant::now();
 
-        assert!(evaluate_alerts(guild, channel, &snapshot(4, &[]), 5, 2).is_empty());
+        assert!(alert(guild, channel, &snapshot(4, &[]), 5, 2, now).is_empty());
+        assert_eq!(alert(guild, channel, &snapshot(4, &[]), 4, 2, now).len(), 1);
+    }
+
+    #[test]
+    fn different_channels_and_guilds_have_independent_cooldowns() {
+        let guild_a = GuildId::new(910_005);
+        let guild_b = GuildId::new(910_006);
+        let channel = ChannelId::new(5);
+        let now = Instant::now();
+
         assert_eq!(
-            evaluate_alerts(guild, channel, &snapshot(4, &[]), 4, 2).len(),
+            alert(guild_a, channel, &snapshot(3, &[]), 3, 2, now).len(),
             1
+        );
+        assert_eq!(
+            alert(guild_b, channel, &snapshot(3, &[]), 3, 2, now).len(),
+            1
+        );
+        assert!(
+            alert(guild_a, ChannelId::new(6), &snapshot(3, &[]), 3, 2, now).is_empty() == false
         );
     }
 }

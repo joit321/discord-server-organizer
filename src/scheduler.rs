@@ -144,20 +144,39 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
 
     let run_key = window.run_key;
     let event_start = window.event_start;
-    match db.has_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key) {
-        Ok(true) => return,
-        Ok(false) => {}
+
+    // Занимаем запуск в БД ДО отправки сообщения и создания события Discord.
+    // При перезапуске/втором процессе повторный анонс и второе событие не появятся.
+    match db.claim_scheduler_run(
+        settings.guild_id,
+        TASK_ANNOUNCEMENT,
+        &run_key,
+        "in_progress",
+    ) {
+        Ok(true) => {}
+        Ok(false) => return,
         Err(err) => {
-            eprintln!("Планировщик: ошибка проверки запуска: {err:?}");
+            eprintln!("Планировщик: ошибка резервирования запуска: {err:?}");
             return;
         }
     }
 
     match db.get_active_marathon(settings.guild_id) {
-        Ok(Some(_)) => return,
+        Ok(Some(_)) => {
+            if let Err(err) = db.finish_scheduler_run(
+                settings.guild_id,
+                TASK_ANNOUNCEMENT,
+                &run_key,
+                "existing_marathon",
+            ) {
+                eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
+            }
+            return;
+        }
         Ok(None) => {}
         Err(err) => {
             eprintln!("Планировщик: ошибка проверки активного киномарафона: {err:?}");
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
     }
@@ -171,6 +190,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 settings.guild_id
             ),
         );
+        let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
         return;
     };
     let channel_id = ChannelId::new(channel_id);
@@ -179,6 +199,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(top) => top,
         Err(err) => {
             eprintln!("Планировщик: ошибка чтения топа фильмов: {err:?}");
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
     };
@@ -197,6 +218,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 settings.guild_id
             ),
         );
+        let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
         return;
     };
 
@@ -207,10 +229,12 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 "Планировщик: фильм {} отсутствует в справочнике",
                 top_movie.film_id
             );
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
         Err(err) => {
             eprintln!("Планировщик: ошибка чтения фильма: {err:?}");
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
     };
@@ -229,6 +253,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 "Планировщик: не удалось отправить анонс в гильдии {}: {err:?}",
                 settings.guild_id
             );
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
     };
@@ -268,6 +293,16 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
 
     let result = if let Err(err) = db.create_marathon(&marathon) {
         eprintln!("Планировщик: ошибка сохранения киномарафона: {err:?}");
+        if let Some(event_id) = event_id {
+            if let Err(delete_err) = GuildId::new(settings.guild_id)
+                .delete_scheduled_event(http, serenity::all::ScheduledEventId::new(event_id))
+                .await
+            {
+                eprintln!(
+                    "Планировщик: не удалось удалить осиротевшее событие Discord {event_id}: {delete_err:?}"
+                );
+            }
+        }
         "announcement_db_error"
     } else if event_id.is_some() {
         "announced"
@@ -276,9 +311,9 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     };
 
     if let Err(err) =
-        db.record_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key, result)
+        db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key, result)
     {
-        eprintln!("Планировщик: ошибка записи запуска: {err:?}");
+        eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
     }
 }
 
@@ -302,9 +337,9 @@ async fn send_empty_announcement(
     match channel_id.send_message(http, message).await {
         Ok(_) => {
             if let Err(err) =
-                db.record_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key, "empty")
+                db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key, "empty")
             {
-                eprintln!("Планировщик: ошибка записи запуска: {err:?}");
+                eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
             }
         }
         Err(err) => {
@@ -312,6 +347,7 @@ async fn send_empty_announcement(
                 "Планировщик: не удалось отправить заглушку в гильдии {}: {err:?}",
                 settings.guild_id
             );
+            let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key);
         }
     }
 }
