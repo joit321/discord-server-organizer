@@ -9,6 +9,8 @@ const MAX_UPDATE_SIZE: u64 = 200 * 1024 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 /// Имя файла-кандидата в UPDATE_DIR, который забирает хост-скрипт обновления.
 pub const STAGED_FILE_NAME: &str = "discord_bot_rust.new";
+/// Единое сообщение в логах при успешной подготовке обновления.
+const UPDATE_STAGED_LOG: &str = "Update downloaded and staged successfully";
 
 pub fn register() -> CreateCommand {
     CreateCommand::new("update")
@@ -283,10 +285,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         }
         Ok(StageOutcome::Staged { path, size }) => {
             let size_mb = size as f64 / (1024.0 * 1024.0);
-            println!(
-                "Update downloaded and staged successfully: {}",
-                path.display()
-            );
+            println!("{UPDATE_STAGED_LOG}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -336,11 +335,8 @@ pub fn spawn_auto_update() {
         tokio::time::sleep(Duration::from_secs(15)).await;
         loop {
             match auto_update_check().await {
-                Ok(StageOutcome::Staged { path, .. }) => {
-                    println!(
-                        "Auto-update: update downloaded and staged successfully: {}",
-                        path.display()
-                    );
+                Ok(StageOutcome::Staged { .. }) => {
+                    println!("{UPDATE_STAGED_LOG}");
                 }
                 Ok(StageOutcome::AlreadyStaged(_)) | Ok(StageOutcome::UpToDate) => {}
                 Err(err) => eprintln!("Auto-update: staging error: {err}"),
