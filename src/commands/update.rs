@@ -284,7 +284,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         Ok(StageOutcome::Staged { path, size }) => {
             let size_mb = size as f64 / (1024.0 * 1024.0);
             println!(
-                "Update downloaded and staged successfully: {size_mb:.1} MB -> {}",
+                "Update downloaded and staged successfully: {}",
                 path.display()
             );
             respond_ephemeral(
@@ -336,10 +336,9 @@ pub fn spawn_auto_update() {
         tokio::time::sleep(Duration::from_secs(15)).await;
         loop {
             match auto_update_check().await {
-                Ok(StageOutcome::Staged { path, size }) => {
-                    let size_mb = size as f64 / (1024.0 * 1024.0);
+                Ok(StageOutcome::Staged { path, .. }) => {
                     println!(
-                        "Auto-update: update downloaded and staged successfully: {size_mb:.1} MB -> {}",
+                        "Auto-update: update downloaded and staged successfully: {}",
                         path.display()
                     );
                 }
