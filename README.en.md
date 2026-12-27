@@ -20,7 +20,7 @@ The project is under active development. Requirements and roadmap are in [`SPEC.
 - **`/update` and update staging** — a trusted admin (`Manage Server` plus a Discord ID in `UPDATE_ADMIN_IDS`) can download a candidate from `UPDATE_URL` into the mounted `UPDATE_DIR` (`discord_bot_rust.new`); the bot never replaces itself or restarts, while a host script applies the update. With `UPDATE_INTERVAL_MINUTES` the bot checks for updates and stages candidates by itself.
 - **Basic commands** — `/hello`, `/coin`, `/8ball`, and the text command `!ping`.
 - **Multi-guild support** — movie data, votes, and settings are isolated per server; all data is stored in SQLite and survives restarts.
-- **Test mode** — when `GUILD_ID` is set, the bot works only on that server.
+- **Test mode** — when `GUILD_ID` is set, the bot registers commands and handles events only on that server without clearing the production bot's global commands.
 
 ### Planned
 
@@ -152,7 +152,7 @@ UPDATE_INTERVAL_MINUTES=60
 |---|---|---|
 | `DISCORD_TOKEN` | yes | Bot token |
 | `KP_API_KEY` | yes (for `/movie`) | Kinopoisk API Unofficial key |
-| `GUILD_ID` | no | Enables test mode: commands are registered only on this server, events from other servers are ignored |
+| `GUILD_ID` | no | Enables test mode: commands are registered only on this server and events from other servers are ignored; the bot never clears global commands. Do not run test mode with the same token while the production bot is running — use a separate test token or stop the production bot |
 | `VOICE_ANNOUNCE_CHANNEL_ID` | no | Default voice alert channel when not set via `/settings` |
 | `DATABASE_PATH` | no | SQLite file path (default `data/bot.db`) |
 | `UPDATE_URL` | no | Binary URL for `/update` and background update staging |

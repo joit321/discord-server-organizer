@@ -138,10 +138,8 @@ impl EventHandler for Handler {
 
         if let Some(guild) = self.test_guild_id {
             println!("Запущен TEST режим! Регистрируем команды для сервера {guild}...");
-            // Очищаем глобальные команды, чтобы тестовый режим не работал на других серверах.
-            if let Err(err) = Command::set_global_commands(&ctx.http, vec![]).await {
-                eprintln!("Ошибка очистки глобальных команд: {err:?}");
-            }
+            // Глобальные команды не очищаем: тестовый запуск с тем же токеном
+            // не должен ломать команды основного сервера.
             if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
                 eprintln!("Ошибка регистрации команд для гильдии: {err:?}");
             } else {
