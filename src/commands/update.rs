@@ -283,6 +283,10 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         }
         Ok(StageOutcome::Staged { path, size }) => {
             let size_mb = size as f64 / (1024.0 * 1024.0);
+            println!(
+                "Update downloaded and staged successfully: {size_mb:.1} MB -> {}",
+                path.display()
+            );
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -335,7 +339,7 @@ pub fn spawn_auto_update() {
                 Ok(StageOutcome::Staged { path, size }) => {
                     let size_mb = size as f64 / (1024.0 * 1024.0);
                     println!(
-                        "Auto-update: candidate {size_mb:.1} MB saved to {}",
+                        "Auto-update: update downloaded and staged successfully: {size_mb:.1} MB -> {}",
                         path.display()
                     );
                 }
