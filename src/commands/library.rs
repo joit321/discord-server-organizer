@@ -114,7 +114,7 @@ async fn load_timezone(db: &Db, guild_id: u64) -> String {
     match db.get_or_create_settings(guild_id) {
         Ok(settings) => settings.timezone,
         Err(err) => {
-            eprintln!("Ошибка загрузки настроек для /library: {err:?}");
+            eprintln!("Failed to load settings for /library: {err:?}");
             "Europe/Moscow".to_string()
         }
     }
@@ -141,7 +141,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let movies = match db.library(guild_id.get()) {
         Ok(movies) => movies,
         Err(err) => {
-            eprintln!("Ошибка загрузки кино-библиотеки: {err:?}");
+            eprintln!("Failed to load movie library: {err:?}");
             let data = CreateInteractionResponseMessage::new()
                 .content("Не удалось загрузить кино-библиотеку.");
             let _ = interaction
@@ -160,7 +160,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         .create_response(&ctx.http, CreateInteractionResponse::Message(data))
         .await
     {
-        eprintln!("Ошибка отправки /library: {err:?}");
+        eprintln!("Failed to send /library: {err:?}");
     }
 }
 
@@ -181,7 +181,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
     let movies = match db.library(guild_id.get()) {
         Ok(movies) => movies,
         Err(err) => {
-            eprintln!("Ошибка загрузки кино-библиотеки: {err:?}");
+            eprintln!("Failed to load movie library: {err:?}");
             return;
         }
     };
@@ -194,7 +194,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
             .components(components),
     );
     if let Err(err) = component.create_response(&ctx.http, update).await {
-        eprintln!("Ошибка переключения страницы /library: {err:?}");
+        eprintln!("Failed to switch /library page: {err:?}");
     }
 }
 

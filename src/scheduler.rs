@@ -90,7 +90,7 @@ pub async fn run_once(
     let settings_list = match db.list_settings() {
         Ok(list) => list,
         Err(err) => {
-            eprintln!("Планировщик: ошибка чтения настроек: {err:?}");
+            eprintln!("Scheduler: failed to read settings: {err:?}");
             return;
         }
     };
@@ -113,7 +113,7 @@ async fn process_completions(
     let marathons = match db.list_active_marathons() {
         Ok(marathons) => marathons,
         Err(err) => {
-            eprintln!("Планировщик: ошибка чтения активных киномарафонов: {err:?}");
+            eprintln!("Scheduler: failed to read active marathons: {err:?}");
             return;
         }
     };
@@ -129,7 +129,7 @@ async fn process_completions(
         let settings = db
             .get_or_create_settings(marathon.guild_id)
             .unwrap_or_else(|err| {
-                eprintln!("Планировщик: ошибка загрузки настроек для завершения: {err:?}");
+                eprintln!("Scheduler: failed to load settings for completion: {err:?}");
                 GuildSettings::defaults(marathon.guild_id)
             });
         crate::completion::finish_marathon(http, db, &marathon, &settings, completed_at, false)
@@ -156,7 +156,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(true) => {}
         Ok(false) => return,
         Err(err) => {
-            eprintln!("Планировщик: ошибка резервирования запуска: {err:?}");
+            eprintln!("Scheduler: failed to claim run: {err:?}");
             return;
         }
     }
@@ -169,13 +169,13 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 &run_key,
                 "existing_marathon",
             ) {
-                eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
+                eprintln!("Scheduler: failed to record run result: {err:?}");
             }
             return;
         }
         Ok(None) => {}
         Err(err) => {
-            eprintln!("Планировщик: ошибка проверки активного киномарафона: {err:?}");
+            eprintln!("Scheduler: failed to check active marathon: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -186,7 +186,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
             settings.guild_id,
             &format!("channels:{run_key}"),
             &format!(
-                "Планировщик: у гильдии {} не настроен канал анонсов кино (/settings movie-channel)",
+                "Scheduler: guild {} has no movie announcement channel configured (/settings movie-channel)",
                 settings.guild_id
             ),
         );
@@ -198,7 +198,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     let top_movies = match db.top_movies(settings.guild_id) {
         Ok(top) => top,
         Err(err) => {
-            eprintln!("Планировщик: ошибка чтения топа фильмов: {err:?}");
+            eprintln!("Scheduler: failed to read top movies: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -214,7 +214,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
             settings.guild_id,
             &format!("voice:{run_key}"),
             &format!(
-                "Планировщик: у гильдии {} не настроен голосовой канал кино (/settings movie-voice-channel)",
+                "Scheduler: guild {} has no movie voice channel configured (/settings movie-voice-channel)",
                 settings.guild_id
             ),
         );
@@ -226,14 +226,14 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(Some(movie)) => movie,
         Ok(None) => {
             eprintln!(
-                "Планировщик: фильм {} отсутствует в справочнике",
+                "Scheduler: movie {} is not found in the catalog",
                 top_movie.film_id
             );
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
         Err(err) => {
-            eprintln!("Планировщик: ошибка чтения фильма: {err:?}");
+            eprintln!("Scheduler: failed to read movie: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -250,7 +250,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(message) => message,
         Err(err) => {
             eprintln!(
-                "Планировщик: не удалось отправить анонс в гильдии {}: {err:?}",
+                "Scheduler: failed to send announcement in guild {}: {err:?}",
                 settings.guild_id
             );
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
@@ -273,7 +273,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(id) => Some(id),
         Err(err) => {
             eprintln!(
-                "Планировщик: не удалось создать событие Discord в гильдии {}: {err:?}",
+                "Scheduler: failed to create Discord event in guild {}: {err:?}",
                 settings.guild_id
             );
             None
@@ -292,14 +292,14 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     };
 
     let result = if let Err(err) = db.create_marathon(&marathon) {
-        eprintln!("Планировщик: ошибка сохранения киномарафона: {err:?}");
+        eprintln!("Scheduler: failed to save marathon: {err:?}");
         if let Some(event_id) = event_id {
             if let Err(delete_err) = GuildId::new(settings.guild_id)
                 .delete_scheduled_event(http, serenity::all::ScheduledEventId::new(event_id))
                 .await
             {
                 eprintln!(
-                    "Планировщик: не удалось удалить осиротевшее событие Discord {event_id}: {delete_err:?}"
+                    "Scheduler: failed to delete orphaned Discord event {event_id}: {delete_err:?}"
                 );
             }
         }
@@ -313,7 +313,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     if let Err(err) =
         db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key, result)
     {
-        eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
+        eprintln!("Scheduler: failed to record run result: {err:?}");
     }
 }
 
@@ -339,12 +339,12 @@ async fn send_empty_announcement(
             if let Err(err) =
                 db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key, "empty")
             {
-                eprintln!("Планировщик: ошибка записи результата запуска: {err:?}");
+                eprintln!("Scheduler: failed to record run result: {err:?}");
             }
         }
         Err(err) => {
             eprintln!(
-                "Планировщик: не удалось отправить заглушку в гильдии {}: {err:?}",
+                "Scheduler: failed to send empty announcement in guild {}: {err:?}",
                 settings.guild_id
             );
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key);
@@ -468,7 +468,7 @@ pub(crate) async fn add_reactions(http: &Http, message: &Message) {
             .await
         {
             eprintln!(
-                "Планировщик: не удалось добавить реакцию {emoji} под сообщением {}: {err:?}",
+                "Scheduler: failed to add reaction {emoji} to message {}: {err:?}",
                 message.id
             );
         }

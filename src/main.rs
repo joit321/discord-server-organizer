@@ -48,9 +48,9 @@ impl EventHandler for Handler {
         // Обрабатываем !ping от пользователя
         if msg.content == "!ping" {
             if let Err(err) = msg.reply(&ctx.http, "Pong").await {
-                println!("Ошибка в ответе на !ping: {err:?}");
+                println!("Error replying to !ping: {err:?}");
             } else {
-                println!("Сообщение !ping было обработано");
+                println!("!ping message handled");
             }
         }
     }
@@ -116,7 +116,7 @@ impl EventHandler for Handler {
                 "library" => commands::library::run(&ctx, &command).await,
                 "testmarathon" => commands::test_marathon::run(&ctx, &command).await,
                 "update" => commands::update::run(&ctx, &command).await,
-                _ => println!("Неизвестная команда: {}", command.data.name),
+                _ => println!("Unknown command: {}", command.data.name),
             },
             Interaction::Component(component) => {
                 if component.data.custom_id.starts_with("movie_") {
@@ -132,25 +132,25 @@ impl EventHandler for Handler {
     }
     // Запуск и регистрация комманд на сервере
     async fn ready(&self, ctx: Context, ready: Ready) {
-        println!("Бот {} успешно подключился к Discord!", ready.user.name);
+        println!("Bot {} successfully connected to Discord!", ready.user.name);
 
         let commands_list = registered_commands();
 
         if let Some(guild) = self.test_guild_id {
-            println!("Запущен TEST режим! Регистрируем команды для сервера {guild}...");
+            println!("TEST mode enabled! Registering commands for guild {guild}...");
             // Глобальные команды не очищаем: тестовый запуск с тем же токеном
             // не должен ломать команды основного сервера.
             if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
-                eprintln!("Ошибка регистрации команд для гильдии: {err:?}");
+                eprintln!("Failed to register guild commands: {err:?}");
             } else {
-                println!("Команды для тестового сервера зарегистрированы!");
+                println!("Test guild commands registered!");
             }
         } else {
-            println!("GUILD_ID не указан. Запускаем глобальную регистрацию команд...");
+            println!("GUILD_ID is not set. Registering global commands...");
             if let Err(err) = Command::set_global_commands(&ctx.http, commands_list).await {
-                eprintln!("Ошибка в регистрации команды: {err:?}");
+                eprintln!("Failed to register global commands: {err:?}");
             } else {
-                println!("Команды зарегистрированы!");
+                println!("Commands registered!");
             }
         }
     }
@@ -159,18 +159,19 @@ impl EventHandler for Handler {
 #[tokio::main]
 async fn main() {
     dotenvy::dotenv().ok();
-    let token = std::env::var("DISCORD_TOKEN").expect("Токен DISCORD_TOKEN отсутствует в проекте!");
+    let token =
+        std::env::var("DISCORD_TOKEN").expect("DISCORD_TOKEN is missing from the environment!");
 
     let db_path = std::env::var("DATABASE_PATH").unwrap_or_else(|_| "data/bot.db".to_string());
     let db_path = std::path::PathBuf::from(db_path.trim());
     if let Some(parent) = db_path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
-                .unwrap_or_else(|err| panic!("Не удалось создать папку для БД: {err:?}"));
+                .unwrap_or_else(|err| panic!("Failed to create database directory: {err:?}"));
         }
     }
     let db = db::Db::open(&db_path)
-        .unwrap_or_else(|err| panic!("Не удалось открыть базу данных {db_path:?}: {err:?}"));
+        .unwrap_or_else(|err| panic!("Failed to open database {db_path:?}: {err:?}"));
 
     let intents = GatewayIntents::GUILD_MESSAGES
         | GatewayIntents::MESSAGE_CONTENT
@@ -187,18 +188,18 @@ async fn main() {
                 let id = val
                     .trim()
                     .parse::<u64>()
-                    .expect("GUILD_ID обязательно должен быть числом");
+                    .expect("GUILD_ID must be a number");
                 Some(GuildId::new(id))
             }
         }
         Err(std::env::VarError::NotPresent) => None,
-        Err(err) => panic!("Ошибка чтения GUILD_ID: {err:?}"),
+        Err(err) => panic!("Failed to read GUILD_ID: {err:?}"),
     };
 
     let mut client = Client::builder(&token, intents)
         .event_handler(Handler { test_guild_id })
         .await
-        .expect("Ошибка в создании клиента");
+        .expect("Failed to create Discord client");
 
     let db = Arc::new(db);
     client.data.write().await.insert::<db::DbKey>(db.clone());
@@ -206,7 +207,7 @@ async fn main() {
     commands::update::spawn_auto_update();
 
     if let Err(why) = client.start().await {
-        println!("Ошибка в старте клиента: {why:?}");
+        println!("Failed to start client: {why:?}");
     }
 }
 

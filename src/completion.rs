@@ -46,7 +46,7 @@ pub async fn finish_marathon(
         Ok(result) => result,
         Err(err) => {
             eprintln!(
-                "Завершение киномарафона {}: ошибка БД: {err:?}",
+                "Marathon completion {}: database error: {err:?}",
                 marathon.id
             );
             return false;
@@ -64,7 +64,7 @@ pub async fn finish_marathon(
                 .await
             {
                 eprintln!(
-                    "Завершение киномарафона {}: не удалось отметить событие Discord завершённым: {err:?}",
+                    "Marathon completion {}: failed to mark Discord event as completed: {err:?}",
                     marathon.id
                 );
             }
@@ -104,7 +104,7 @@ pub async fn finish_marathon(
             .allowed_mentions(CreateAllowedMentions::new());
         if let Err(err) = ChannelId::new(channel_id).send_message(http, message).await {
             eprintln!(
-                "Завершение киномарафона {}: не удалось отправить уведомление: {err:?}",
+                "Marathon completion {}: failed to send notification: {err:?}",
                 marathon.id
             );
         }

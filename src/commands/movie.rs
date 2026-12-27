@@ -77,7 +77,7 @@ fn build_buttons(film_id: u64, watched_count: u32, likes_count: u32) -> Vec<Crea
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     // Отложенный ответ, чтобы не упереться в лимит Discord в 3 секунды
     if let Err(err) = interaction.defer(&ctx.http).await {
-        eprintln!("Ошибка defer: {err:?}");
+        eprintln!("Failed to defer response: {err:?}");
         return;
     }
 
@@ -232,7 +232,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         .upsert_movie(&metadata)
         .and_then(|_| db.add_guild_movie(guild_id.get(), film.film_id));
     if let Err(err) = save_result {
-        eprintln!("Ошибка сохранения фильма в БД: {err:?}");
+        eprintln!("Failed to save movie to database: {err:?}");
         let _ = interaction
             .edit_response(
                 &ctx.http,
@@ -294,7 +294,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         .components(build_buttons(film.film_id, watched_count, likes_count));
 
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
-        eprintln!("Ошибка отправки карточки: {err:?}");
+        eprintln!("Failed to send movie card: {err:?}");
     }
 }
 
@@ -306,7 +306,7 @@ async fn respond_ephemeral(ctx: &Context, component: &ComponentInteraction, text
         .create_response(&ctx.http, CreateInteractionResponse::Message(data))
         .await
     {
-        eprintln!("Ошибка ответа на нажатие кнопки: {err:?}");
+        eprintln!("Failed to respond to button press: {err:?}");
     }
 }
 
@@ -349,7 +349,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
             );
 
             if let Err(err) = component.create_response(&ctx.http, update).await {
-                eprintln!("Ошибка обновления кнопок: {err:?}");
+                eprintln!("Failed to update buttons: {err:?}");
             }
         }
         Ok(None) => {
@@ -361,7 +361,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
             .await;
         }
         Err(err) => {
-            eprintln!("Ошибка голосования в БД: {err:?}");
+            eprintln!("Failed to save vote to database: {err:?}");
             respond_ephemeral(ctx, component, "Не удалось сохранить голос.").await;
         }
     }

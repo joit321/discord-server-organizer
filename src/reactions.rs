@@ -111,7 +111,7 @@ async fn handle_reaction(ctx: &Context, reaction: &Reaction, added: bool) {
     let settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Реакции: ошибка загрузки настроек: {err:?}");
+            eprintln!("Reactions: failed to load settings: {err:?}");
             return;
         }
     };
@@ -176,7 +176,7 @@ pub(crate) fn apply_local_schedule(
 ) -> Result<ApplyOutcome, String> {
     let Some(current_start) = parse_utc(&marathon.current_start_at) else {
         return Err(format!(
-            "некорректное текущее время киномарафона {}",
+            "invalid current marathon start time {}",
             marathon.id
         ));
     };
@@ -184,10 +184,7 @@ pub(crate) fn apply_local_schedule(
         return Ok(ApplyOutcome::Unchanged);
     }
     let Some(base_start) = parse_utc(&marathon.base_start_at) else {
-        return Err(format!(
-            "некорректное базовое время киномарафона {}",
-            marathon.id
-        ));
+        return Err(format!("invalid base marathon start time {}", marathon.id));
     };
 
     let threshold = settings.reaction_threshold.max(1);
@@ -195,7 +192,7 @@ pub(crate) fn apply_local_schedule(
     match compute_desired_schedule(settings, base_start, &counts) {
         DesiredSchedule::Cancel => {
             db.cancel_marathon(marathon.id)
-                .map_err(|err| format!("ошибка отмены киномарафона: {err:?}"))?;
+                .map_err(|err| format!("failed to cancel marathon: {err:?}"))?;
             Ok(ApplyOutcome::Cancelled)
         }
         DesiredSchedule::Start(new_start) => {
@@ -209,7 +206,7 @@ pub(crate) fn apply_local_schedule(
                 return Ok(ApplyOutcome::Unchanged);
             }
             db.update_marathon_start(marathon.id, &new_start_str, status)
-                .map_err(|err| format!("ошибка сохранения времени киномарафона: {err:?}"))?;
+                .map_err(|err| format!("failed to save marathon start time: {err:?}"))?;
             Ok(ApplyOutcome::Updated { new_start, status })
         }
     }
@@ -225,7 +222,7 @@ async fn apply_schedule(
     let outcome = match apply_local_schedule(db, marathon, settings, now_utc) {
         Ok(outcome) => outcome,
         Err(err) => {
-            eprintln!("Реакции: {err}");
+            eprintln!("Reactions: {err}");
             return;
         }
     };
@@ -238,7 +235,7 @@ async fn apply_schedule(
                     .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
                     .await
                 {
-                    eprintln!("Реакции: не удалось удалить событие Discord: {err:?}");
+                    eprintln!("Reactions: failed to delete Discord event: {err:?}");
                 }
             }
             let text = if marathon.is_test {
@@ -258,7 +255,7 @@ async fn apply_schedule(
                     .edit_scheduled_event(&ctx.http, ScheduledEventId::new(event_id), builder)
                     .await
                 {
-                    eprintln!("Реакции: не удалось обновить событие Discord: {err:?}");
+                    eprintln!("Reactions: failed to update Discord event: {err:?}");
                 }
             }
 
@@ -306,7 +303,7 @@ async fn publish_service_message(
             {
                 Ok(_) => return,
                 Err(err) => {
-                    eprintln!("Реакции: не удалось обновить служебное сообщение: {err:?}");
+                    eprintln!("Reactions: failed to update service message: {err:?}");
                 }
             }
         }
@@ -315,11 +312,11 @@ async fn publish_service_message(
     match channel_id.send_message(&ctx.http, message).await {
         Ok(sent) => {
             if let Err(err) = db.update_marathon_service_message(marathon.id, Some(sent.id.get())) {
-                eprintln!("Реакции: не удалось сохранить ID служебного сообщения: {err:?}");
+                eprintln!("Reactions: failed to save service message ID: {err:?}");
             }
         }
         Err(err) => {
-            eprintln!("Реакции: не удалось отправить служебное сообщение: {err:?}");
+            eprintln!("Reactions: failed to send service message: {err:?}");
         }
     }
 }

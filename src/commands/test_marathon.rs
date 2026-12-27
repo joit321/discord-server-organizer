@@ -45,7 +45,7 @@ fn cleanup_requested(interaction: &CommandInteraction) -> bool {
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
     let response = EditInteractionResponse::new().content(text);
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
-        eprintln!("Ошибка ответа на /testmarathon: {err:?}");
+        eprintln!("Failed to respond to /testmarathon: {err:?}");
     }
 }
 
@@ -56,7 +56,7 @@ async fn cleanup_test_marathons(
 ) -> Result<usize, String> {
     let marathons = db
         .list_active_test_marathons(guild_id.get())
-        .map_err(|err| format!("не удалось загрузить тестовые марафоны: {err:?}"))?;
+        .map_err(|err| format!("failed to load test marathons: {err:?}"))?;
     let mut cancelled = 0;
     for marathon in marathons {
         if let Some(event_id) = marathon.scheduled_event_id {
@@ -65,14 +65,14 @@ async fn cleanup_test_marathons(
                 .await
             {
                 eprintln!(
-                    "Тестовый марафон {}: не удалось удалить событие Discord: {err:?}",
+                    "Test marathon {}: failed to delete Discord event: {err:?}",
                     marathon.id
                 );
             }
         }
         if let Err(err) = db.cancel_marathon(marathon.id) {
             eprintln!(
-                "Тестовый марафон {}: не удалось отменить в БД: {err:?}",
+                "Test marathon {}: failed to cancel in database: {err:?}",
                 marathon.id
             );
             continue;
@@ -107,18 +107,18 @@ fn select_movie_for_test(
 ) -> Result<(MovieMetadata, MovieWithVotes), String> {
     let top = db
         .top_movies(guild_id)
-        .map_err(|err| format!("ошибка чтения топа фильмов: {err:?}"))?;
+        .map_err(|err| format!("failed to read top movies: {err:?}"))?;
     if let Some(top_movie) = top.into_iter().next() {
         match db.get_movie(top_movie.film_id) {
             Ok(Some(movie)) => return Ok((movie, top_movie)),
             Ok(None) => {}
-            Err(err) => return Err(format!("ошибка чтения фильма: {err:?}")),
+            Err(err) => return Err(format!("failed to read movie: {err:?}")),
         }
     }
 
     let (movie, top) = fallback_test_movie();
     db.upsert_movie(&movie)
-        .map_err(|err| format!("не удалось сохранить тестовый фильм: {err:?}"))?;
+        .map_err(|err| format!("failed to save test movie: {err:?}"))?;
     Ok((movie, top))
 }
 
@@ -126,7 +126,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     // Откладываем эфемерный ответ, чтобы не упереться в лимит Discord в 3 секунды:
     // команда делает несколько сетевых запросов (сообщение, реакции, событие).
     if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-        eprintln!("Ошибка defer на /testmarathon: {err:?}");
+        eprintln!("Failed to defer /testmarathon response: {err:?}");
         return;
     }
 
@@ -167,7 +167,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
                 .await;
             }
             Err(err) => {
-                eprintln!("Ошибка очистки тестовых марафонов: {err}");
+                eprintln!("Failed to clean up test marathons: {err}");
                 respond_ephemeral(
                     ctx,
                     interaction,
@@ -182,7 +182,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Ошибка загрузки настроек для /testmarathon: {err:?}");
+            eprintln!("Failed to load settings for /testmarathon: {err:?}");
             respond_ephemeral(ctx, interaction, "❌ Не удалось загрузить настройки.").await;
             return;
         }
@@ -213,7 +213,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let (movie, top) = match select_movie_for_test(&db, guild_id.get()) {
         Ok(pair) => pair,
         Err(err) => {
-            eprintln!("Ошибка подготовки тестового анонса: {err}");
+            eprintln!("Failed to prepare test announcement: {err}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -228,7 +228,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let previous_cleaned = cleanup_test_marathons(ctx, &db, guild_id)
         .await
         .unwrap_or_else(|err| {
-            eprintln!("Ошибка очистки предыдущих тестовых марафонов: {err}");
+            eprintln!("Failed to clean up previous test marathons: {err}");
             0
         });
 
@@ -242,7 +242,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let sent = match channel_id.send_message(&ctx.http, message).await {
         Ok(message) => message,
         Err(err) => {
-            eprintln!("Ошибка отправки тестового анонса: {err:?}");
+            eprintln!("Failed to send test announcement: {err:?}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -272,7 +272,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         {
             Ok(id) => (Some(id), format!("Создано тестовое событие Discord (ID {id}).")),
             Err(err) => {
-                eprintln!("Ошибка создания тестового события Discord: {err:?}");
+                eprintln!("Failed to create test Discord event: {err:?}");
                 (
                     None,
                     "Не удалось создать тестовое событие Discord. Подробности в логах бота."
@@ -294,13 +294,13 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     };
 
     if let Err(err) = db.create_test_marathon(&marathon) {
-        eprintln!("Ошибка сохранения тестового марафона: {err:?}");
+        eprintln!("Failed to save test marathon: {err:?}");
         if let Some(event_id) = event_id {
             if let Err(delete_err) = guild_id
                 .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
                 .await
             {
-                eprintln!("Не удалось удалить тестовое событие после ошибки БД: {delete_err:?}");
+                eprintln!("Failed to delete test event after database error: {delete_err:?}");
             }
         }
         respond_ephemeral(

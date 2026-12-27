@@ -162,6 +162,8 @@ UPDATE_INTERVAL_MINUTES=60
 
 Never commit secrets or the `.env` file to the repository.
 
+Console logs, startup errors, and panic messages are printed in English so they render correctly on Linux consoles without Cyrillic locale support. Discord responses remain in Russian.
+
 ### Discord Developer Portal setup
 
 1. Create an application and a bot, copy the token to `DISCORD_TOKEN`.

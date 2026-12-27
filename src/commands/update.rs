@@ -35,16 +35,16 @@ fn validate_update_url(url: &str) -> Result<(), String> {
     if url.starts_with("https://") || url.starts_with("http://") {
         Ok(())
     } else {
-        Err("URL обновления должен начинаться с `https://` или `http://`.".to_string())
+        Err("Update URL must start with `https://` or `http://`.".to_string())
     }
 }
 
 fn update_url() -> Result<String, String> {
     let raw = std::env::var("UPDATE_URL")
-        .map_err(|_| "UPDATE_URL не задан в окружении контейнера/сервиса.".to_string())?;
+        .map_err(|_| "UPDATE_URL is not set in the container/service environment.".to_string())?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("UPDATE_URL пуст.".to_string());
+        return Err("UPDATE_URL is empty.".to_string());
     }
     validate_update_url(trimmed)?;
     Ok(trimmed.to_string())
@@ -52,16 +52,16 @@ fn update_url() -> Result<String, String> {
 
 fn staging_dir() -> Result<PathBuf, String> {
     let raw = std::env::var("UPDATE_DIR").map_err(|_| {
-        "UPDATE_DIR не задан: смонтируйте папку обновлений в контейнер.".to_string()
+        "UPDATE_DIR is not set: mount an updates directory into the container.".to_string()
     })?;
     let trimmed = raw.trim();
     if trimmed.is_empty() {
-        return Err("UPDATE_DIR пуст.".to_string());
+        return Err("UPDATE_DIR is empty.".to_string());
     }
     let dir = PathBuf::from(trimmed);
     if !dir.is_dir() {
         return Err(format!(
-            "UPDATE_DIR `{}` не существует или не является каталогом.",
+            "UPDATE_DIR `{}` does not exist or is not a directory.",
             dir.display()
         ));
     }
@@ -92,23 +92,20 @@ async fn download_update(url: &str) -> Result<Vec<u8>, String> {
         .timeout(DOWNLOAD_TIMEOUT)
         .user_agent("discord-server-organizer-updater")
         .build()
-        .map_err(|err| format!("не удалось создать HTTP-клиент: {err}"))?;
+        .map_err(|err| format!("failed to create HTTP client: {err}"))?;
 
     let response = client
         .get(url)
         .send()
         .await
-        .map_err(|err| format!("ошибка скачивания обновления: {err}"))?;
+        .map_err(|err| format!("failed to download update: {err}"))?;
     if !response.status().is_success() {
-        return Err(format!(
-            "сервер обновления вернул HTTP {}",
-            response.status()
-        ));
+        return Err(format!("update server returned HTTP {}", response.status()));
     }
     if let Some(length) = response.content_length() {
         if length > MAX_UPDATE_SIZE {
             return Err(format!(
-                "файл обновления слишком большой: {} байт (лимит {})",
+                "update file is too large: {} bytes (limit {})",
                 length, MAX_UPDATE_SIZE
             ));
         }
@@ -117,19 +114,19 @@ async fn download_update(url: &str) -> Result<Vec<u8>, String> {
     let bytes = response
         .bytes()
         .await
-        .map_err(|err| format!("ошибка чтения файла обновления: {err}"))?;
+        .map_err(|err| format!("failed to read update file: {err}"))?;
     if bytes.is_empty() {
-        return Err("сервер вернул пустой файл.".to_string());
+        return Err("server returned an empty file.".to_string());
     }
     if bytes.len() as u64 > MAX_UPDATE_SIZE {
         return Err(format!(
-            "файл обновления слишком большой: {} байт (лимит {})",
+            "update file is too large: {} bytes (limit {})",
             bytes.len(),
             MAX_UPDATE_SIZE
         ));
     }
     if !looks_like_update_binary(&bytes) {
-        return Err("скачанный файл не похож на исполняемый бинарник Linux (ELF).".to_string());
+        return Err("downloaded file is not a Linux ELF executable.".to_string());
     }
     Ok(bytes.to_vec())
 }
@@ -140,7 +137,7 @@ fn stage_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = path
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
-        .ok_or_else(|| format!("некорректный путь для обновления: {}", path.display()))?;
+        .ok_or_else(|| format!("invalid update path: {}", path.display()))?;
     let file_name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -156,7 +153,7 @@ fn stage_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
 
     std::fs::write(&temp_path, bytes).map_err(|err| {
         format!(
-            "не удалось записать временный файл {}: {err}",
+            "failed to write temporary file {}: {err}",
             temp_path.display()
         )
     })?;
@@ -169,7 +166,7 @@ fn stage_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
         {
             let _ = std::fs::remove_file(&temp_path);
             return Err(format!(
-                "не удалось выставить права на файл обновления: {err}"
+                "failed to set executable permissions on update file: {err}"
             ));
         }
     }
@@ -177,7 +174,7 @@ fn stage_update(path: &Path, bytes: &[u8]) -> Result<(), String> {
     if let Err(err) = std::fs::rename(&temp_path, path) {
         let _ = std::fs::remove_file(&temp_path);
         return Err(format!(
-            "не удалось сохранить файл обновления {}: {err}",
+            "failed to save update file {}: {err}",
             path.display()
         ));
     }
@@ -218,14 +215,14 @@ async fn stage_latest_update() -> Result<StageOutcome, String> {
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
     let response = EditInteractionResponse::new().content(text);
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
-        eprintln!("Ошибка ответа на /update: {err:?}");
+        eprintln!("Failed to respond to /update: {err:?}");
     }
 }
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     // Сразу откладываем ответ: скачивание файла может занять больше 3 секунд.
     if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-        eprintln!("Ошибка defer на /update: {err:?}");
+        eprintln!("Failed to defer /update response: {err:?}");
         return;
     }
 
@@ -298,7 +295,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
             .await;
         }
         Err(err) => {
-            eprintln!("Ошибка подготовки обновления: {err}");
+            eprintln!("Failed to prepare update: {err}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -322,14 +319,14 @@ pub fn spawn_auto_update() {
     };
     let Ok(minutes) = raw.trim().parse::<u64>() else {
         eprintln!(
-            "UPDATE_INTERVAL_MINUTES должно быть целым числом минут; автообновление отключено."
+            "UPDATE_INTERVAL_MINUTES must be an integer number of minutes; auto-update disabled."
         );
         return;
     };
     if minutes == 0 {
         return;
     }
-    println!("Автоподготовка обновлений включена: проверка раз в {minutes} мин.");
+    println!("Automatic update staging enabled: checking every {minutes} min.");
     tokio::spawn(async move {
         // Небольшая задержка после старта, чтобы бот успел подключиться к Discord.
         tokio::time::sleep(Duration::from_secs(15)).await;
@@ -338,12 +335,12 @@ pub fn spawn_auto_update() {
                 Ok(StageOutcome::Staged { path, size }) => {
                     let size_mb = size as f64 / (1024.0 * 1024.0);
                     println!(
-                        "Автообновление: кандидат {size_mb:.1} МБ сохранён в {}",
+                        "Auto-update: candidate {size_mb:.1} MB saved to {}",
                         path.display()
                     );
                 }
                 Ok(StageOutcome::AlreadyStaged(_)) | Ok(StageOutcome::UpToDate) => {}
-                Err(err) => eprintln!("Автообновление: ошибка подготовки: {err}"),
+                Err(err) => eprintln!("Auto-update: staging error: {err}"),
             }
             let sleep_minutes = minutes.max(1);
             tokio::time::sleep(Duration::from_secs(sleep_minutes.saturating_mul(60))).await;

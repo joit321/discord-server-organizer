@@ -109,7 +109,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let movies = match db.top_movies(guild_id.get()) {
         Ok(movies) => movies,
         Err(err) => {
-            eprintln!("Ошибка загрузки топа фильмов: {err:?}");
+            eprintln!("Failed to load top movies: {err:?}");
             let data = CreateInteractionResponseMessage::new()
                 .content("Не удалось загрузить рейтинг фильмов.");
             let _ = interaction
@@ -129,7 +129,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         .create_response(&ctx.http, CreateInteractionResponse::Message(data))
         .await
     {
-        eprintln!("Ошибка отправки /topmovie: {err:?}");
+        eprintln!("Failed to send /topmovie: {err:?}");
     }
 }
 
@@ -153,7 +153,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
     let movies = match db.top_movies(guild_id.get()) {
         Ok(movies) => movies,
         Err(err) => {
-            eprintln!("Ошибка загрузки топа фильмов: {err:?}");
+            eprintln!("Failed to load top movies: {err:?}");
             return;
         }
     };
@@ -167,7 +167,7 @@ pub async fn handle_button(ctx: &Context, component: &ComponentInteraction) {
     );
 
     if let Err(err) = component.create_response(&ctx.http, update).await {
-        eprintln!("Ошибка переключения страницы /topmovie: {err:?}");
+        eprintln!("Failed to switch /topmovie page: {err:?}");
     }
 }
 

@@ -15,6 +15,6 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let builder = CreateInteractionResponse::Message(data);
 
     if let Err(err) = interaction.create_response(&ctx.http, builder).await {
-        eprintln!("Не удалось ответить на slash-команду: {err:?}");
+        eprintln!("Failed to respond to slash command: {err:?}");
     }
 }

@@ -362,7 +362,7 @@ async fn respond_ephemeral(
 ) {
     let response = CreateInteractionResponse::Message(message.ephemeral(true));
     if let Err(err) = interaction.create_response(&ctx.http, response).await {
-        eprintln!("Ошибка ответа на /settings: {err:?}");
+        eprintln!("Failed to respond to /settings: {err:?}");
     }
 }
 
@@ -408,7 +408,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let mut settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Ошибка загрузки настроек: {err:?}");
+            eprintln!("Failed to load settings: {err:?}");
             respond_error(ctx, interaction, "Не удалось загрузить настройки.").await;
             return;
         }
@@ -636,7 +636,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     }
 
     if let Err(err) = db.update_settings(&settings) {
-        eprintln!("Ошибка сохранения настроек: {err:?}");
+        eprintln!("Failed to save settings: {err:?}");
         respond_error(ctx, interaction, "Не удалось сохранить настройки.").await;
         return;
     }
