@@ -217,14 +217,14 @@ async fn stage_latest_update() -> Result<StageOutcome, String> {
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
     let response = EditInteractionResponse::new().content(text);
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
-        eprintln!("Failed to respond to /update: {err:?}");
+        crate::log_error!("Failed to respond to /update: {err:?}");
     }
 }
 
 pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     // Сразу откладываем ответ: скачивание файла может занять больше 3 секунд.
     if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-        eprintln!("Failed to defer /update response: {err:?}");
+        crate::log_error!("Failed to defer /update response: {err:?}");
         return;
     }
 
@@ -285,7 +285,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         }
         Ok(StageOutcome::Staged { path, size }) => {
             let size_mb = size as f64 / (1024.0 * 1024.0);
-            println!("{UPDATE_STAGED_LOG}");
+            crate::log_info!("{UPDATE_STAGED_LOG}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -298,7 +298,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
             .await;
         }
         Err(err) => {
-            eprintln!("Failed to prepare update: {err}");
+            crate::log_error!("Failed to prepare update: {err}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -321,7 +321,7 @@ pub fn spawn_auto_update() {
         return;
     };
     let Ok(minutes) = raw.trim().parse::<u64>() else {
-        eprintln!(
+        crate::log_error!(
             "UPDATE_INTERVAL_MINUTES must be an integer number of minutes; auto-update disabled."
         );
         return;
@@ -329,17 +329,17 @@ pub fn spawn_auto_update() {
     if minutes == 0 {
         return;
     }
-    println!("Automatic update staging enabled: checking every {minutes} min.");
+    crate::log_info!("Automatic update staging enabled: checking every {minutes} min.");
     tokio::spawn(async move {
         // Небольшая задержка после старта, чтобы бот успел подключиться к Discord.
         tokio::time::sleep(Duration::from_secs(15)).await;
         loop {
             match auto_update_check().await {
                 Ok(StageOutcome::Staged { .. }) => {
-                    println!("{UPDATE_STAGED_LOG}");
+                    crate::log_info!("{UPDATE_STAGED_LOG}");
                 }
                 Ok(StageOutcome::AlreadyStaged(_)) | Ok(StageOutcome::UpToDate) => {}
-                Err(err) => eprintln!("Auto-update: staging error: {err}"),
+                Err(err) => crate::log_error!("Auto-update: staging error: {err}"),
             }
             let sleep_minutes = minutes.max(1);
             tokio::time::sleep(Duration::from_secs(sleep_minutes.saturating_mul(60))).await;

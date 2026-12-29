@@ -45,7 +45,7 @@ fn cleanup_requested(interaction: &CommandInteraction) -> bool {
 async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text: &str) {
     let response = EditInteractionResponse::new().content(text);
     if let Err(err) = interaction.edit_response(&ctx.http, response).await {
-        eprintln!("Failed to respond to /testmarathon: {err:?}");
+        crate::log_error!("Failed to respond to /testmarathon: {err:?}");
     }
 }
 
@@ -64,14 +64,14 @@ async fn cleanup_test_marathons(
                 .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
                 .await
             {
-                eprintln!(
+                crate::log_error!(
                     "Test marathon {}: failed to delete Discord event: {err:?}",
                     marathon.id
                 );
             }
         }
         if let Err(err) = db.cancel_marathon(marathon.id) {
-            eprintln!(
+            crate::log_error!(
                 "Test marathon {}: failed to cancel in database: {err:?}",
                 marathon.id
             );
@@ -126,7 +126,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     // Откладываем эфемерный ответ, чтобы не упереться в лимит Discord в 3 секунды:
     // команда делает несколько сетевых запросов (сообщение, реакции, событие).
     if let Err(err) = interaction.defer_ephemeral(&ctx.http).await {
-        eprintln!("Failed to defer /testmarathon response: {err:?}");
+        crate::log_error!("Failed to defer /testmarathon response: {err:?}");
         return;
     }
 
@@ -167,7 +167,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
                 .await;
             }
             Err(err) => {
-                eprintln!("Failed to clean up test marathons: {err}");
+                crate::log_error!("Failed to clean up test marathons: {err}");
                 respond_ephemeral(
                     ctx,
                     interaction,
@@ -182,7 +182,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Failed to load settings for /testmarathon: {err:?}");
+            crate::log_error!("Failed to load settings for /testmarathon: {err:?}");
             respond_ephemeral(ctx, interaction, "❌ Не удалось загрузить настройки.").await;
             return;
         }
@@ -213,7 +213,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let (movie, top) = match select_movie_for_test(&db, guild_id.get()) {
         Ok(pair) => pair,
         Err(err) => {
-            eprintln!("Failed to prepare test announcement: {err}");
+            crate::log_error!("Failed to prepare test announcement: {err}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -228,7 +228,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let previous_cleaned = cleanup_test_marathons(ctx, &db, guild_id)
         .await
         .unwrap_or_else(|err| {
-            eprintln!("Failed to clean up previous test marathons: {err}");
+            crate::log_error!("Failed to clean up previous test marathons: {err}");
             0
         });
 
@@ -242,7 +242,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let sent = match channel_id.send_message(&ctx.http, message).await {
         Ok(message) => message,
         Err(err) => {
-            eprintln!("Failed to send test announcement: {err:?}");
+            crate::log_error!("Failed to send test announcement: {err:?}");
             respond_ephemeral(
                 ctx,
                 interaction,
@@ -272,7 +272,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
         {
             Ok(id) => (Some(id), format!("Создано тестовое событие Discord (ID {id}).")),
             Err(err) => {
-                eprintln!("Failed to create test Discord event: {err:?}");
+                crate::log_error!("Failed to create test Discord event: {err:?}");
                 (
                     None,
                     "Не удалось создать тестовое событие Discord. Подробности в логах бота."
@@ -294,13 +294,15 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     };
 
     if let Err(err) = db.create_test_marathon(&marathon) {
-        eprintln!("Failed to save test marathon: {err:?}");
+        crate::log_error!("Failed to save test marathon: {err:?}");
         if let Some(event_id) = event_id {
             if let Err(delete_err) = guild_id
                 .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
                 .await
             {
-                eprintln!("Failed to delete test event after database error: {delete_err:?}");
+                crate::log_error!(
+                    "Failed to delete test event after database error: {delete_err:?}"
+                );
             }
         }
         respond_ephemeral(

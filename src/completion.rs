@@ -45,7 +45,7 @@ pub async fn finish_marathon(
     ) {
         Ok(result) => result,
         Err(err) => {
-            eprintln!(
+            crate::log_error!(
                 "Marathon completion {}: database error: {err:?}",
                 marathon.id
             );
@@ -63,7 +63,7 @@ pub async fn finish_marathon(
                 .edit_scheduled_event(http, ScheduledEventId::new(event_id), builder)
                 .await
             {
-                eprintln!(
+                crate::log_error!(
                     "Marathon completion {}: failed to mark Discord event as completed: {err:?}",
                     marathon.id
                 );
@@ -103,7 +103,7 @@ pub async fn finish_marathon(
             .embed(embed)
             .allowed_mentions(CreateAllowedMentions::new());
         if let Err(err) = ChannelId::new(channel_id).send_message(http, message).await {
-            eprintln!(
+            crate::log_error!(
                 "Marathon completion {}: failed to send notification: {err:?}",
                 marathon.id
             );

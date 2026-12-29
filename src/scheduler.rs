@@ -34,7 +34,7 @@ pub fn spawn(http: Arc<Http>, db: Arc<Db>, test_guild_id: Option<GuildId>) {
 fn warn_once(guild_id: u64, key: &str, message: &str) {
     let mut warned = WARNED.lock().unwrap_or_else(|err| err.into_inner());
     if warned.insert((guild_id, key.to_string())) {
-        eprintln!("{message}");
+        crate::log_error!("{message}");
     }
 }
 
@@ -90,7 +90,7 @@ pub async fn run_once(
     let settings_list = match db.list_settings() {
         Ok(list) => list,
         Err(err) => {
-            eprintln!("Scheduler: failed to read settings: {err:?}");
+            crate::log_error!("Scheduler: failed to read settings: {err:?}");
             return;
         }
     };
@@ -113,7 +113,7 @@ async fn process_completions(
     let marathons = match db.list_active_marathons() {
         Ok(marathons) => marathons,
         Err(err) => {
-            eprintln!("Scheduler: failed to read active marathons: {err:?}");
+            crate::log_error!("Scheduler: failed to read active marathons: {err:?}");
             return;
         }
     };
@@ -129,7 +129,7 @@ async fn process_completions(
         let settings = db
             .get_or_create_settings(marathon.guild_id)
             .unwrap_or_else(|err| {
-                eprintln!("Scheduler: failed to load settings for completion: {err:?}");
+                crate::log_error!("Scheduler: failed to load settings for completion: {err:?}");
                 GuildSettings::defaults(marathon.guild_id)
             });
         crate::completion::finish_marathon(http, db, &marathon, &settings, completed_at, false)
@@ -156,7 +156,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
         Ok(true) => {}
         Ok(false) => return,
         Err(err) => {
-            eprintln!("Scheduler: failed to claim run: {err:?}");
+            crate::log_error!("Scheduler: failed to claim run: {err:?}");
             return;
         }
     }
@@ -169,13 +169,13 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
                 &run_key,
                 "existing_marathon",
             ) {
-                eprintln!("Scheduler: failed to record run result: {err:?}");
+                crate::log_error!("Scheduler: failed to record run result: {err:?}");
             }
             return;
         }
         Ok(None) => {}
         Err(err) => {
-            eprintln!("Scheduler: failed to check active marathon: {err:?}");
+            crate::log_error!("Scheduler: failed to check active marathon: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -198,7 +198,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     let top_movies = match db.top_movies(settings.guild_id) {
         Ok(top) => top,
         Err(err) => {
-            eprintln!("Scheduler: failed to read top movies: {err:?}");
+            crate::log_error!("Scheduler: failed to read top movies: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -225,7 +225,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     let movie = match db.get_movie(top_movie.film_id) {
         Ok(Some(movie)) => movie,
         Ok(None) => {
-            eprintln!(
+            crate::log_error!(
                 "Scheduler: movie {} is not found in the catalog",
                 top_movie.film_id
             );
@@ -233,7 +233,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
             return;
         }
         Err(err) => {
-            eprintln!("Scheduler: failed to read movie: {err:?}");
+            crate::log_error!("Scheduler: failed to read movie: {err:?}");
             let _ = db.release_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key);
             return;
         }
@@ -249,7 +249,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     let sent = match channel_id.send_message(http, message).await {
         Ok(message) => message,
         Err(err) => {
-            eprintln!(
+            crate::log_error!(
                 "Scheduler: failed to send announcement in guild {}: {err:?}",
                 settings.guild_id
             );
@@ -272,7 +272,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     {
         Ok(id) => Some(id),
         Err(err) => {
-            eprintln!(
+            crate::log_error!(
                 "Scheduler: failed to create Discord event in guild {}: {err:?}",
                 settings.guild_id
             );
@@ -292,13 +292,13 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     };
 
     let result = if let Err(err) = db.create_marathon(&marathon) {
-        eprintln!("Scheduler: failed to save marathon: {err:?}");
+        crate::log_error!("Scheduler: failed to save marathon: {err:?}");
         if let Some(event_id) = event_id {
             if let Err(delete_err) = GuildId::new(settings.guild_id)
                 .delete_scheduled_event(http, serenity::all::ScheduledEventId::new(event_id))
                 .await
             {
-                eprintln!(
+                crate::log_error!(
                     "Scheduler: failed to delete orphaned Discord event {event_id}: {delete_err:?}"
                 );
             }
@@ -313,7 +313,7 @@ async fn process_guild(http: &Http, db: &Db, settings: &GuildSettings, now_utc: 
     if let Err(err) =
         db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, &run_key, result)
     {
-        eprintln!("Scheduler: failed to record run result: {err:?}");
+        crate::log_error!("Scheduler: failed to record run result: {err:?}");
     }
 }
 
@@ -339,11 +339,11 @@ async fn send_empty_announcement(
             if let Err(err) =
                 db.finish_scheduler_run(settings.guild_id, TASK_ANNOUNCEMENT, run_key, "empty")
             {
-                eprintln!("Scheduler: failed to record run result: {err:?}");
+                crate::log_error!("Scheduler: failed to record run result: {err:?}");
             }
         }
         Err(err) => {
-            eprintln!(
+            crate::log_error!(
                 "Scheduler: failed to send empty announcement in guild {}: {err:?}",
                 settings.guild_id
             );
@@ -467,7 +467,7 @@ pub(crate) async fn add_reactions(http: &Http, message: &Message) {
             .react(http, ReactionType::Unicode(emoji.to_string()))
             .await
         {
-            eprintln!(
+            crate::log_error!(
                 "Scheduler: failed to add reaction {emoji} to message {}: {err:?}",
                 message.id
             );

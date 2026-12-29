@@ -162,7 +162,7 @@ UPDATE_INTERVAL_MINUTES=60
 
 Never commit secrets or the `.env` file to the repository.
 
-Console logs, startup errors, and panic messages are printed in English so they render correctly on Linux consoles without Cyrillic locale support. Discord responses remain in Russian.
+Console logs, startup errors, and panic messages are printed in English so they render correctly on Linux consoles without Cyrillic locale support. Every line starts with a UTC timestamp and level, for example `[2026-12-29T15:40:12Z] [ERROR] Scheduler: failed to read settings`; the panic hook prints the timestamp, location, and payload. This is the clean v0.1.2 rollback release: no New Year theme, voting, jokes, or banner, while timestamped logs are preserved. Discord responses remain in Russian.
 
 ### Discord Developer Portal setup
 

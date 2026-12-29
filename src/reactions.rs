@@ -111,7 +111,7 @@ async fn handle_reaction(ctx: &Context, reaction: &Reaction, added: bool) {
     let settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Reactions: failed to load settings: {err:?}");
+            crate::log_error!("Reactions: failed to load settings: {err:?}");
             return;
         }
     };
@@ -222,7 +222,7 @@ async fn apply_schedule(
     let outcome = match apply_local_schedule(db, marathon, settings, now_utc) {
         Ok(outcome) => outcome,
         Err(err) => {
-            eprintln!("Reactions: {err}");
+            crate::log_error!("Reactions: {err}");
             return;
         }
     };
@@ -235,7 +235,7 @@ async fn apply_schedule(
                     .delete_scheduled_event(&ctx.http, ScheduledEventId::new(event_id))
                     .await
                 {
-                    eprintln!("Reactions: failed to delete Discord event: {err:?}");
+                    crate::log_error!("Reactions: failed to delete Discord event: {err:?}");
                 }
             }
             let text = if marathon.is_test {
@@ -255,7 +255,7 @@ async fn apply_schedule(
                     .edit_scheduled_event(&ctx.http, ScheduledEventId::new(event_id), builder)
                     .await
                 {
-                    eprintln!("Reactions: failed to update Discord event: {err:?}");
+                    crate::log_error!("Reactions: failed to update Discord event: {err:?}");
                 }
             }
 
@@ -303,7 +303,7 @@ async fn publish_service_message(
             {
                 Ok(_) => return,
                 Err(err) => {
-                    eprintln!("Reactions: failed to update service message: {err:?}");
+                    crate::log_error!("Reactions: failed to update service message: {err:?}");
                 }
             }
         }
@@ -312,11 +312,11 @@ async fn publish_service_message(
     match channel_id.send_message(&ctx.http, message).await {
         Ok(sent) => {
             if let Err(err) = db.update_marathon_service_message(marathon.id, Some(sent.id.get())) {
-                eprintln!("Reactions: failed to save service message ID: {err:?}");
+                crate::log_error!("Reactions: failed to save service message ID: {err:?}");
             }
         }
         Err(err) => {
-            eprintln!("Reactions: failed to send service message: {err:?}");
+            crate::log_error!("Reactions: failed to send service message: {err:?}");
         }
     }
 }

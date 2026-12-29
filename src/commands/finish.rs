@@ -27,7 +27,7 @@ async fn respond_ephemeral(ctx: &Context, interaction: &CommandInteraction, text
         .create_response(&ctx.http, CreateInteractionResponse::Message(message))
         .await
     {
-        eprintln!("Failed to respond to /finish: {err:?}");
+        crate::log_error!("Failed to respond to /finish: {err:?}");
     }
 }
 
@@ -59,7 +59,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
             return;
         }
         Err(err) => {
-            eprintln!("Failed to load active marathon: {err:?}");
+            crate::log_error!("Failed to load active marathon: {err:?}");
             respond_ephemeral(ctx, interaction, "❌ Не удалось загрузить киномарафон.").await;
             return;
         }
@@ -74,7 +74,7 @@ pub async fn run(ctx: &Context, interaction: &CommandInteraction) {
     let settings = match db.get_or_create_settings(guild_id.get()) {
         Ok(settings) => settings,
         Err(err) => {
-            eprintln!("Failed to load settings for /finish: {err:?}");
+            crate::log_error!("Failed to load settings for /finish: {err:?}");
             respond_ephemeral(ctx, interaction, "❌ Не удалось загрузить настройки.").await;
             return;
         }

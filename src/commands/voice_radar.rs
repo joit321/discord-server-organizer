@@ -66,7 +66,7 @@ fn resolve_announce_channel(settings: &GuildSettings) -> Option<ChannelId> {
     match trimmed.parse::<u64>() {
         Ok(id) => Some(ChannelId::new(id)),
         Err(err) => {
-            eprintln!("Invalid VOICE_ANNOUNCE_CHANNEL_ID: {err}");
+            crate::log_error!("Invalid VOICE_ANNOUNCE_CHANNEL_ID: {err}");
             None
         }
     }
@@ -226,7 +226,7 @@ async fn load_settings(ctx: &Context, guild_id: GuildId) -> GuildSettings {
         Some(db) => db
             .get_or_create_settings(guild_id.get())
             .unwrap_or_else(|err| {
-                eprintln!("Voice radar: failed to load guild settings: {err:?}");
+                crate::log_error!("Voice radar: failed to load guild settings: {err:?}");
                 GuildSettings::defaults(guild_id.get())
             }),
         None => GuildSettings::defaults(guild_id.get()),
@@ -268,7 +268,7 @@ pub async fn on_voice_update(ctx: &Context, old: &Option<VoiceState>, new: &Voic
                 .allowed_mentions(CreateAllowedMentions::new().everyone(true));
 
             if let Err(err) = target_channel.send_message(&ctx.http, msg).await {
-                eprintln!("Voice radar: failed to send voice alert: {err:?}");
+                crate::log_error!("Voice radar: failed to send voice alert: {err:?}");
             }
         }
     }

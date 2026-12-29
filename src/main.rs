@@ -1,6 +1,7 @@
 mod commands;
 mod completion;
 mod db;
+mod logging;
 mod marathon;
 mod permissions;
 mod reactions;
@@ -48,9 +49,9 @@ impl EventHandler for Handler {
         // Обрабатываем !ping от пользователя
         if msg.content == "!ping" {
             if let Err(err) = msg.reply(&ctx.http, "Pong").await {
-                println!("Error replying to !ping: {err:?}");
+                crate::log_info!("Error replying to !ping: {err:?}");
             } else {
-                println!("!ping message handled");
+                crate::log_info!("!ping message handled");
             }
         }
     }
@@ -116,7 +117,7 @@ impl EventHandler for Handler {
                 "library" => commands::library::run(&ctx, &command).await,
                 "testmarathon" => commands::test_marathon::run(&ctx, &command).await,
                 "update" => commands::update::run(&ctx, &command).await,
-                _ => println!("Unknown command: {}", command.data.name),
+                _ => crate::log_info!("Unknown command: {}", command.data.name),
             },
             Interaction::Component(component) => {
                 if component.data.custom_id.starts_with("movie_") {
@@ -132,25 +133,25 @@ impl EventHandler for Handler {
     }
     // Запуск и регистрация комманд на сервере
     async fn ready(&self, ctx: Context, ready: Ready) {
-        println!("Bot {} successfully connected to Discord!", ready.user.name);
+        crate::log_info!("Bot {} successfully connected to Discord!", ready.user.name);
 
         let commands_list = registered_commands();
 
         if let Some(guild) = self.test_guild_id {
-            println!("TEST mode enabled! Registering commands for guild {guild}...");
+            crate::log_info!("TEST mode enabled! Registering commands for guild {guild}...");
             // Глобальные команды не очищаем: тестовый запуск с тем же токеном
             // не должен ломать команды основного сервера.
             if let Err(err) = guild.set_commands(&ctx.http, commands_list).await {
-                eprintln!("Failed to register guild commands: {err:?}");
+                crate::log_error!("Failed to register guild commands: {err:?}");
             } else {
-                println!("Test guild commands registered!");
+                crate::log_info!("Test guild commands registered!");
             }
         } else {
-            println!("GUILD_ID is not set. Registering global commands...");
+            crate::log_info!("GUILD_ID is not set. Registering global commands...");
             if let Err(err) = Command::set_global_commands(&ctx.http, commands_list).await {
-                eprintln!("Failed to register global commands: {err:?}");
+                crate::log_error!("Failed to register global commands: {err:?}");
             } else {
-                println!("Commands registered!");
+                crate::log_info!("Commands registered!");
             }
         }
     }
@@ -158,6 +159,7 @@ impl EventHandler for Handler {
 
 #[tokio::main]
 async fn main() {
+    logging::install_panic_hook();
     dotenvy::dotenv().ok();
     let token =
         std::env::var("DISCORD_TOKEN").expect("DISCORD_TOKEN is missing from the environment!");
@@ -207,7 +209,7 @@ async fn main() {
     commands::update::spawn_auto_update();
 
     if let Err(why) = client.start().await {
-        println!("Failed to start client: {why:?}");
+        crate::log_info!("Failed to start client: {why:?}");
     }
 }
 
